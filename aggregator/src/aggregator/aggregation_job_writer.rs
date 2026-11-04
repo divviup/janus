@@ -70,12 +70,19 @@ where
     task_id: TaskId,
     batch_aggregation_shard_count: u64,
     aggregation_parameter: Option<A::AggregationParam>,
-    #[allow(clippy::type_complexity)]
-    aggregation_jobs: HashMap<
-        AggregationJobId,
-        AggregationJobInfo<'a, A::OutputShare, WT::AggregationJob, WT::ReportAggregation>,
-    >,
-    by_batch_identifier_index: HashMap<B::BatchIdentifier, HashMap<AggregationJobId, Vec<usize>>>,
+    /// Aggregation jobs and report aggregations whose writes are pending.
+    aggregation_jobs:
+        Vec<AggregationJobInfo<'a, A::OutputShare, WT::AggregationJob, WT::ReportAggregation>>,
+    /// The contents of `aggregation_jobs`, indexed by batch identifier.
+    ///
+    /// Values in the outer hashmap are hashmaps mapping indices into `self.aggregation_jobs` to a
+    /// vector of indices into the relevant report aggregation list. Those report aggregations
+    /// belong to the batch identifier.
+    ///
+    /// For example, suppose that `by_batch_identifier_index[bi][a]` has the value `[b, c, d]`.
+    /// This means that `aggregation_jobs[a].report_aggregations[b]`, `[c]` and `[d]` belong to
+    /// batch identifier `bi`.
+    by_batch_identifier_index: HashMap<B::BatchIdentifier, HashMap<usize, Vec<usize>>>,
     metrics: Option<AggregationJobWriterMetrics>,
     task_aggregation_counters: TaskAggregationCounter,
 }
@@ -97,7 +104,7 @@ where
             task_id,
             batch_aggregation_shard_count,
             aggregation_parameter: None,
-            aggregation_jobs: HashMap::new(),
+            aggregation_jobs: Vec::new(),
             by_batch_identifier_index: HashMap::new(),
             metrics,
             task_aggregation_counters,
@@ -181,18 +188,15 @@ where
             self.by_batch_identifier_index
                 .entry(batch_identifier)
                 .or_default()
-                .entry(aggregation_job.dap_id())
+                .entry(self.aggregation_jobs.len())
                 .or_default()
                 .push(idx);
         }
 
-        self.aggregation_jobs.insert(
-            aggregation_job.dap_id(),
-            AggregationJobInfo {
-                aggregation_job: Cow::Owned(aggregation_job),
-                report_aggregations,
-            },
-        );
+        self.aggregation_jobs.push(AggregationJobInfo {
+            aggregation_job: Cow::Owned(aggregation_job),
+            report_aggregations,
+        });
         Ok(())
     }
 
@@ -202,11 +206,13 @@ where
     /// operation (aggregation into a collected batch is not allowed). These report aggregations
     /// will be written with a `Failed(BatchCollected)` state.
     ///
-    /// A map from aggregation job ID to the associated verification responses (if any) will be
-    /// returned, along with aggregation counters indicating occurrences of aggregation-related
-    /// events. In the case that a report aggregation was unaggregatable, these verification
-    /// responses will be updated from the verification responses originally included in the given
-    /// report aggregations.
+    /// A list of lists of associated verification responses (if any) is returned. Elements of that
+    /// list correspond to aggregation jobs passed to [`Self::put`] or [`Self::put_cow`] and appear
+    /// in the same order.
+    ///
+    /// In the case that a report aggregation was unaggregatable, these verification responses will
+    /// be updated from the verification responses originally included in the given report
+    /// aggregations.
     #[tracing::instrument(
         name = "AggregationJobWriter::write",
         skip(self, tx),
@@ -216,7 +222,7 @@ where
         &self,
         vdaf: &A,
         tx: &Transaction<'_>,
-    ) -> Result<HashMap<AggregationJobId, Vec<VerifyResp>>, Error> {
+    ) -> Result<Vec<Vec<VerifyResp>>, Error> {
         // Read & update state based on the aggregation jobs to be written. We will read batch
         // aggregations, then update aggregation jobs/report aggregations/batch aggregations based
         // on the state we read.
@@ -228,7 +234,7 @@ where
 
         // Write aggregation jobs, report aggregations, and batch aggregations back to the
         // datastore.
-        let write_agg_jobs_future = try_join_all(state.by_aggregation_job.values().map(
+        let write_agg_jobs_future = try_join_all(state.by_aggregation_job.iter().map(
             |aggregation_job_info| async move {
                 WT::write_aggregation_job(tx, aggregation_job_info).await
             },
@@ -270,16 +276,13 @@ where
         Ok(state
             .by_aggregation_job
             .into_iter()
-            .map(|(agg_job_id, agg_job_info)| {
-                (
-                    agg_job_id,
-                    agg_job_info
-                        .report_aggregations
-                        .iter()
-                        .filter_map(|v| v.report_aggregation.last_verify_resp())
-                        .cloned()
-                        .collect(),
-                )
+            .map(|agg_job_info| {
+                agg_job_info
+                    .report_aggregations
+                    .iter()
+                    .filter_map(|v| v.report_aggregation.last_verify_resp())
+                    .cloned()
+                    .collect()
             })
             .collect())
     }
@@ -290,7 +293,8 @@ where
 /// Different implementations and different representations of aggregation jobs and report
 /// aggregations are used in different scenarios.
 ///
-/// For example, if we are creating a new row in the `aggregation_jobs` table, then we use
+/// For example, if we are creating a new row in the `aggregation_jobs` table, then we can't yet
+/// know what `AggregationJobDatastoreId` will be assigned, so we would use
 /// [`UnwrittenAggregationJob`]. But if we're updating a row that already exists, then we use an
 /// [`AggregationJob`] value.
 #[async_trait]
@@ -380,6 +384,7 @@ where
     ) -> Result<(), Error> {
         // For new writes (inserts) of aggregation jobs in a non-terminal state, increment
         // aggregation_jobs_created.
+
         if !aggregation_job.state().is_terminal() {
             *batch_aggregation = BatchAggregation::new(
                 *batch_aggregation.task_id(),
@@ -548,11 +553,8 @@ where
 {
     writer: &'a AggregationJobWriter<'a, SEED_SIZE, B, A, WT>,
     batch_aggregation_ord: u64,
-    #[allow(clippy::type_complexity)]
-    by_aggregation_job: HashMap<
-        AggregationJobId,
-        AggregationJobInfo<'a, A::OutputShare, WT::AggregationJob, WT::ReportAggregation>,
-    >,
+    by_aggregation_job:
+        Vec<AggregationJobInfo<'a, A::OutputShare, WT::AggregationJob, WT::ReportAggregation>>,
     batch_aggregations: HashMap<B::BatchIdentifier, (Operation, BatchAggregation<SEED_SIZE, B, A>)>,
 }
 
@@ -588,7 +590,7 @@ where
             return Ok(Self {
                 writer,
                 batch_aggregation_ord: 0,
-                by_aggregation_job: HashMap::default(),
+                by_aggregation_job: Vec::new(),
                 batch_aggregations: HashMap::default(),
             });
         };
@@ -638,14 +640,14 @@ where
                 continue;
             }
 
-            for (aggregation_job_id, report_aggregation_idxs) in by_aggregation_job_index {
+            for (aggregation_job_idx, report_aggregation_idxs) in by_aggregation_job_index {
                 // If we are abandoning this aggregation job, don't modify any of the report
                 // aggregations.
                 //
                 // Unwrap safety: index lookup.
                 let aggregation_job = &self
                     .by_aggregation_job
-                    .get(aggregation_job_id)
+                    .get(*aggregation_job_idx)
                     .unwrap()
                     .aggregation_job;
                 if aggregation_job.state().is_abandoned() {
@@ -656,7 +658,7 @@ where
                     // unwrap safety: index lookup
                     let report_aggregation = self
                         .by_aggregation_job
-                        .get_mut(aggregation_job_id)
+                        .get_mut(*aggregation_job_idx)
                         .unwrap()
                         .report_aggregations
                         .get_mut(*idx)
@@ -714,10 +716,12 @@ where
                 continue;
             }
 
-            for (aggregation_job_id, report_aggregation_idxs) in by_aggregation_job_index {
+            for (aggregation_job_idx, report_aggregation_idxs) in by_aggregation_job_index {
                 // unwrap safety: index lookup
-                let aggregation_job_info =
-                    self.by_aggregation_job.get_mut(aggregation_job_id).unwrap();
+                let aggregation_job_info = self
+                    .by_aggregation_job
+                    .get_mut(*aggregation_job_idx)
+                    .unwrap();
 
                 // Update the batch aggregation based on the state of each finished report
                 // aggregation.
@@ -801,7 +805,7 @@ where
         for AggregationJobInfo {
             aggregation_job,
             report_aggregations,
-        } in self.by_aggregation_job.values_mut()
+        } in self.by_aggregation_job.iter_mut()
         {
             if aggregation_job.state().is_terminal() {
                 continue;
@@ -812,7 +816,9 @@ where
                 .all(|ra| ra.report_aggregation.is_terminal())
             {
                 *aggregation_job.to_mut() =
-                    aggregation_job.with_state(AggregationJobState::Finished);
+                    aggregation_job.with_state(AggregationJobState::Finished {
+                        helper_aggregation_job_id: aggregation_job.dap_id().copied(),
+                    });
             }
         }
     }
@@ -858,12 +864,12 @@ where
                 continue;
             }
 
-            for aggregation_job_id in by_aggregation_job_index.keys() {
+            for aggregation_job_idx in by_aggregation_job_index.keys() {
                 // Update the batch aggregation based on the aggregation job & the write type.
                 // unwrap safety: index lookup
                 let aggregation_job = self
                     .by_aggregation_job
-                    .get(aggregation_job_id)
+                    .get(*aggregation_job_idx)
                     .unwrap()
                     .aggregation_job
                     .as_ref();
@@ -938,7 +944,7 @@ where
 /// (for inserting new jobs).
 #[async_trait]
 pub trait AggregationJobWrite<AggregationParam, PartialBatchIdentifier>: Clone + Debug {
-    fn dap_id(&self) -> AggregationJobId;
+    fn dap_id(&self) -> Option<&AggregationJobId>;
 
     fn aggregation_parameter(&self) -> &AggregationParam;
 
@@ -961,7 +967,7 @@ where
     A: AsyncAggregator<SEED_SIZE>,
     D: Copy + Debug + Send + Sync,
 {
-    fn dap_id(&self) -> AggregationJobId {
+    fn dap_id(&self) -> Option<&AggregationJobId> {
         self.dap_id()
     }
 

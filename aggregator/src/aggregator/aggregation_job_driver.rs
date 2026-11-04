@@ -26,15 +26,17 @@ use janus_aggregator_core::{
 };
 use janus_core::{
     http::check_content_type,
-    retries::{is_retryable_http_client_error, is_retryable_http_status},
+    retries::{
+        HeaderMapExt, HttpResponse, is_retryable_http_client_error, is_retryable_http_status,
+    },
     time::{Clock, DateTimeExt},
     vdaf::vdaf_application_context,
     vdaf_dispatch,
 };
 use janus_messages::{
-    AggregationJobContinueReq, AggregationJobInitializeReq, AggregationJobResp, MediaType,
-    ReportError, ReportMetadata, ReportShare, Role, VerifyContinue, VerifyInit, VerifyResp,
-    VerifyStepResult,
+    AggregationJobContinueReq, AggregationJobId, AggregationJobInitializeReq, AggregationJobResp,
+    AggregationJobStep, MediaType, ReportError, ReportMetadata, ReportShare, Role, TaskId,
+    VerifyContinue, VerifyInit, VerifyResp, VerifyStepResult,
     batch_mode::{LeaderSelected, TimeInterval},
     extensions_are_strictly_increasing,
 };
@@ -67,7 +69,7 @@ use crate::{
         },
         batch_mode::CollectableBatchMode,
         error::handle_ping_pong_error,
-        http_handlers::AGGREGATION_JOB_ROUTE,
+        http_handlers::{AGGREGATION_JOB_CREATION_ROUTE, AGGREGATION_JOB_ROUTE},
         report_aggregation_success_counter, send_request_to_helper, write_task_aggregation_counter,
     },
     cache::HpkeKeypairCache,
@@ -346,9 +348,16 @@ where
                 }
             }
         }
-        match (saw_init, saw_continue, saw_poll, saw_finished) {
+
+        match (
+            saw_init,
+            saw_continue,
+            saw_poll,
+            saw_finished,
+            aggregation_job.dap_id(),
+        ) {
             // Only saw report aggregations in state "init" (or failed).
-            (true, false, false, false) => {
+            (true, false, false, false, None) => {
                 self.step_aggregation_job_leader_init(
                     datastore,
                     vdaf,
@@ -361,12 +370,13 @@ where
             }
 
             // Only saw report aggregations in state "continue" (or failed).
-            (false, true, false, false) => {
+            (false, true, false, false, Some(dap_id)) => {
                 self.step_aggregation_job_leader_continue(
                     datastore,
                     vdaf,
                     lease,
                     task,
+                    *dap_id,
                     aggregation_job,
                     report_aggregations,
                 )
@@ -374,12 +384,13 @@ where
             }
 
             // Only saw report aggregations in state "poll" (or failed).
-            (false, false, true, false) => {
+            (false, false, true, false, Some(dap_id)) => {
                 self.step_aggregation_job_leader_poll(
                     datastore,
                     vdaf,
                     lease,
                     task,
+                    *dap_id,
                     aggregation_job,
                     report_aggregations,
                 )
@@ -409,7 +420,7 @@ where
         vdaf: A,
         lease: Lease<AcquiredAggregationJob>,
         task: AggregatorTask,
-        aggregation_job: AggregationJob<SEED_SIZE, B, A>,
+        mut aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
     ) -> Result<(), Error> {
         // Only process non-failed report aggregations.
@@ -642,9 +653,9 @@ where
             let http_response = send_request_to_helper(
                 &self.http_client,
                 self.backoff.build(),
-                Method::PUT,
-                task.aggregation_job_uri(aggregation_job.dap_id(), None)?,
-                AGGREGATION_JOB_ROUTE,
+                Method::POST,
+                task.aggregation_job_creation_uri()?,
+                AGGREGATION_JOB_CREATION_ROUTE,
                 Some(RequestBody {
                     content_type: AggregationJobInitializeReq::MEDIA_TYPE,
                     body: Bytes::from(request.get_encoded().map_err(Error::MessageEncode)?),
@@ -663,6 +674,27 @@ where
                 .get(RETRY_AFTER)
                 .map(parse_retry_after)
                 .transpose()?;
+            let (helper_aggregation_job_id, step) = http_response
+                .headers()
+                .aggregation_job_id_from_location(*task.id())
+                .map_err(|e| Error::InvalidHelperResponse {
+                    resource_type: "aggregation job",
+                    description: e.into(),
+                })?;
+            // Step MUST be 0 after initialization
+            // <https://datatracker.ietf.org/doc/html/draft-ietf-ppm-dap-20#section-4.5.4.2>
+            if step != AggregationJobStep::from(0) {
+                return Err(Error::InvalidHelperResponse {
+                    resource_type: "aggregation job",
+                    description:
+                        "helper indicated nonzero step after aggregation job initialization".into(),
+                });
+            }
+
+            aggregation_job = aggregation_job.with_state(AggregationJobState::Active {
+                helper_aggregation_job_id,
+            });
+
             let body = http_response.body();
             let resp = if !body.is_empty() {
                 check_content_type::<AggregationJobResp>(http_response.headers())
@@ -710,6 +742,7 @@ where
         vdaf: A,
         lease: Lease<AcquiredAggregationJob>,
         task: AggregatorTask,
+        aggregation_job_dap_id: AggregationJobId,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
     ) -> Result<(), Error> {
@@ -845,7 +878,7 @@ where
             &self.http_client,
             self.backoff.build(),
             Method::POST,
-            task.aggregation_job_uri(aggregation_job.dap_id(), None)?,
+            task.aggregation_job_uri(aggregation_job_dap_id, None)?,
             AGGREGATION_JOB_ROUTE,
             Some(RequestBody {
                 content_type: AggregationJobContinueReq::MEDIA_TYPE,
@@ -859,19 +892,12 @@ where
         )
         .await?;
 
-        let retry_after = http_response
-            .headers()
-            .get(RETRY_AFTER)
-            .map(parse_retry_after)
-            .transpose()?;
-        let body = http_response.body();
-        let resp = if !body.is_empty() {
-            check_content_type::<AggregationJobResp>(http_response.headers())
-                .map_err(|e| Error::BadContentType(e.into()))?;
-            Some(AggregationJobResp::get_decoded(body).map_err(Error::MessageDecode)?)
-        } else {
-            None
-        };
+        let (retry_after, resp) = self.validate_aggregation_job_resp_headers(
+            &http_response,
+            *task.id(),
+            aggregation_job_dap_id,
+            aggregation_job.step(),
+        )?;
 
         self.step_aggregation_job_leader_process_response(
             datastore,
@@ -897,6 +923,7 @@ where
         vdaf: A,
         lease: Lease<AcquiredAggregationJob>,
         task: AggregatorTask,
+        aggregation_job_dap_id: AggregationJobId,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
     ) -> Result<(), Error> {
@@ -945,7 +972,7 @@ where
             &self.http_client,
             self.backoff.build(),
             Method::GET,
-            task.aggregation_job_uri(aggregation_job.dap_id(), Some(aggregation_job.step()))?,
+            task.aggregation_job_uri(aggregation_job_dap_id, Some(aggregation_job.step()))?,
             AGGREGATION_JOB_ROUTE,
             None,
             // The only way a task wouldn't have an aggregator auth token in it is in the taskprov
@@ -956,19 +983,12 @@ where
         )
         .await?;
 
-        let retry_after = http_response
-            .headers()
-            .get(RETRY_AFTER)
-            .map(parse_retry_after)
-            .transpose()?;
-        let body = http_response.body();
-        let resp = if !body.is_empty() {
-            check_content_type::<AggregationJobResp>(http_response.headers())
-                .map_err(|e| Error::BadContentType(e.into()))?;
-            Some(AggregationJobResp::get_decoded(body).map_err(Error::MessageDecode)?)
-        } else {
-            None
-        };
+        let (retry_after, resp) = self.validate_aggregation_job_resp_headers(
+            &http_response,
+            *task.id(),
+            aggregation_job_dap_id,
+            aggregation_job.step(),
+        )?;
 
         self.step_aggregation_job_leader_process_response(
             datastore,
@@ -982,6 +1002,41 @@ where
             resp,
         )
         .await
+    }
+
+    fn validate_aggregation_job_resp_headers(
+        &self,
+        http_response: &HttpResponse,
+        task_id: TaskId,
+        aggregation_job_dap_id: AggregationJobId,
+        step: AggregationJobStep,
+    ) -> Result<(Option<RetryAfter>, Option<AggregationJobResp>), Error> {
+        let retry_after = http_response
+            .headers()
+            .get(RETRY_AFTER)
+            .map(parse_retry_after)
+            .transpose()?;
+
+        let body = http_response.body();
+        let resp = if body.is_empty() {
+            // Empty response body: the helper is deferring job handling.
+            http_response
+                .headers()
+                .validate_aggregation_job_location(task_id, aggregation_job_dap_id, step)
+                .map_err(|e| Error::InvalidHelperResponse {
+                    resource_type: "aggregation job",
+                    description: e.into(),
+                })?;
+
+            None
+        } else {
+            // Non-empty response body: decode the body and process the response.
+            check_content_type::<AggregationJobResp>(http_response.headers())
+                .map_err(|e| Error::BadContentType(e.into()))?;
+            Some(AggregationJobResp::get_decoded(body).map_err(Error::MessageDecode)?)
+        };
+
+        Ok((retry_after, resp))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1449,28 +1504,35 @@ where
             }
         }
 
-        match (saw_init, saw_continue, saw_finished) {
-            // Only saw report aggregations in state "init processing" (or failed).
-            (true, false, false) => {
+        match (
+            saw_init,
+            saw_continue,
+            saw_finished,
+            aggregation_job.dap_id(),
+        ) {
+            // Only saw report aggregations in states HelperInitProcessing or Failed.
+            (true, false, false, Some(dap_id)) => {
                 self.step_aggregation_job_helper_init(
                     datastore,
                     hpke_keypairs,
                     vdaf,
                     lease,
                     task,
+                    *dap_id,
                     aggregation_job,
                     report_aggregations,
                 )
                 .await
             }
 
-            // Only saw report aggregations in state "continue processing" (or failed).
-            (false, true, false) => {
+            // Only saw report aggregations in state HelperContinueProcessing or Failed.
+            (false, true, false, Some(dap_id)) => {
                 self.step_aggregation_job_helper_continue(
                     datastore,
                     vdaf,
                     lease,
                     task,
+                    *dap_id,
                     aggregation_job,
                     report_aggregations,
                 )
@@ -1500,6 +1562,7 @@ where
         vdaf: A,
         lease: Lease<AcquiredAggregationJob>,
         task: AggregatorTask,
+        helper_aggregation_job_id: AggregationJobId,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
     ) -> Result<(), Error> {
@@ -1512,7 +1575,9 @@ where
         let task_aggregation_counters = TaskAggregationCounter::default();
 
         // Compute the next aggregation step.
-        let aggregation_job = aggregation_job.with_state(AggregationJobState::AwaitingRequest);
+        let aggregation_job = aggregation_job.with_state(AggregationJobState::AwaitingRequest {
+            helper_aggregation_job_id,
+        });
         let report_aggregations = compute_helper_aggregate_init(
             datastore.clock(),
             hpke_keypairs,
@@ -1583,6 +1648,7 @@ where
         vdaf: A,
         lease: Lease<AcquiredAggregationJob>,
         task: AggregatorTask,
+        helper_aggregation_job_id: AggregationJobId,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
     ) -> Result<(), Error> {
@@ -1595,7 +1661,9 @@ where
         let task_aggregation_counters = TaskAggregationCounter::default();
 
         // Compute the next aggregation step.
-        let aggregation_job = aggregation_job.with_state(AggregationJobState::AwaitingRequest);
+        let aggregation_job = aggregation_job.with_state(AggregationJobState::AwaitingRequest {
+            helper_aggregation_job_id,
+        });
         let report_aggregations = compute_helper_aggregate_continue(
             &vdaf,
             AggregateContinueMetrics::new(
@@ -1715,18 +1783,21 @@ where
                             anyhow!("couldn't find task {}", lease.leased().task_id()).into(),
                         )
                     })?;
-                    let aggregation_job = aggregation_job
-                        .ok_or_else(|| {
-                            datastore::Error::User(
-                                anyhow!(
-                                    "couldn't find aggregation job {} for task {}",
-                                    lease.leased().aggregation_job_datastore_id(),
-                                    lease.leased().task_id()
-                                )
-                                .into(),
+                    let aggregation_job = aggregation_job.ok_or_else(|| {
+                        datastore::Error::User(
+                            anyhow!(
+                                "couldn't find aggregation job {} for task {}",
+                                lease.leased().aggregation_job_datastore_id(),
+                                lease.leased().task_id()
                             )
-                        })?
-                        .with_state(AggregationJobState::Abandoned);
+                            .into(),
+                        )
+                    })?;
+                    let helper_aggregation_job_id = aggregation_job.dap_id().copied();
+                    let aggregation_job =
+                        aggregation_job.with_state(AggregationJobState::Abandoned {
+                            helper_aggregation_job_id,
+                        });
 
                     let report_aggregations = tx
                         .get_report_aggregations_for_aggregation_job(
@@ -1740,8 +1811,9 @@ where
                         .map(|ra| WritableReportAggregation::new(ra, None))
                         .collect();
 
-                    let aggregation_job_uri =
-                        task.aggregation_job_uri(aggregation_job.dap_id(), None);
+                    let aggregation_job_uri = aggregation_job
+                        .dap_id()
+                        .map(|job_id| task.aggregation_job_uri(*job_id, None));
                     let aggregator_auth_token = task.aggregator_auth_token().cloned();
 
                     let mut aggregation_job_writer =
@@ -1769,20 +1841,23 @@ where
         // up in the HTTP request duration histogram.
         //
         // https://datatracker.ietf.org/doc/html/draft-ietf-ppm-dap-09#section-4.5.2.2-20
-        let _ = send_request_to_helper(
-            &self.http_client,
-            self.backoff.build(),
-            Method::DELETE,
-            aggregation_job_uri?,
-            AGGREGATION_JOB_ROUTE,
-            None,
-            // The only way a task wouldn't have an aggregator auth token in it is in the taskprov
-            // case, and Janus never acts as the leader with taskprov enabled.
-            &aggregator_auth_token
-                .ok_or_else(|| Error::InvalidConfiguration("task has no aggregator auth token"))?,
-            &self.http_request_duration_histogram,
-        )
-        .await;
+        if let Some(aggregation_job_uri) = aggregation_job_uri {
+            let _ = send_request_to_helper(
+                &self.http_client,
+                self.backoff.build(),
+                Method::DELETE,
+                aggregation_job_uri?,
+                AGGREGATION_JOB_ROUTE,
+                None,
+                // The only way a task wouldn't have an aggregator auth token in it is in the
+                // taskprov case, and Janus never acts as the leader with taskprov enabled.
+                &aggregator_auth_token.ok_or_else(|| {
+                    Error::InvalidConfiguration("task has no aggregator auth token")
+                })?,
+                &self.http_request_duration_histogram,
+            )
+            .await;
+        }
         Ok(())
     }
 
