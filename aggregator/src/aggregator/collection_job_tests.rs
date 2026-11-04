@@ -186,7 +186,6 @@ impl CollectionJobTestCase {
                 let task = self.task.clone();
                 Box::pin(async move {
                     let client_timestamp_interval = Interval::minimal(time).unwrap();
-                    let aggregation_job_id = random();
                     let job_id = tx
                         .put_aggregation_job(&UnwrittenAggregationJob::<
                             0,
@@ -194,11 +193,12 @@ impl CollectionJobTestCase {
                             dummy::Vdaf,
                         >::new(
                             *task.id(),
-                            aggregation_job_id,
                             dummy::AggregationParam::default(),
                             batch_id,
                             client_timestamp_interval,
-                            AggregationJobState::Finished,
+                            AggregationJobState::Finished {
+                                helper_aggregation_job_id: Some(random()),
+                            },
                             AggregationJobStep::from(1),
                         ))
                         .await
@@ -261,7 +261,6 @@ impl CollectionJobTestCase {
                     let client_timestamp_interval =
                         Interval::minimal(*report.metadata().time()).unwrap();
                     let batch_interval = client_timestamp_interval;
-                    let aggregation_job_id = random();
                     tx.put_client_report(&report).await.unwrap();
                     tx.scrub_client_report(report.task_id(), report.metadata().id())
                         .await
@@ -270,11 +269,12 @@ impl CollectionJobTestCase {
                         .put_aggregation_job(
                             &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                                 *task.id(),
-                                aggregation_job_id,
                                 dummy::AggregationParam::default(),
                                 (),
                                 client_timestamp_interval,
-                                AggregationJobState::Finished,
+                                AggregationJobState::Finished {
+                                    helper_aggregation_job_id: Some(random()),
+                                },
                                 AggregationJobStep::from(1),
                             ),
                         )
