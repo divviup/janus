@@ -579,6 +579,7 @@ pub mod test_util {
     };
     use janus_core::{
         auth_tokens::test_util::WithAuthenticationToken,
+        retries::HeaderMapExt,
         test_util::{VdafTranscript, run_vdaf},
         time::{Clock, DateTimeExt as _, MockClock},
         vdaf::VdafInstance,
@@ -712,19 +713,14 @@ pub mod test_util {
         }
     }
 
-    pub async fn put_aggregation_job(
+    pub async fn post_aggregation_job_init(
         task: &Task,
-        aggregation_job_id: &AggregationJobId,
         aggregation_job: &AggregationJobInitializeReq,
         router: &Router,
     ) -> http::Response<Body> {
         let request = Request::builder()
-            .method("PUT")
-            .uri(
-                task.aggregation_job_uri(*aggregation_job_id, None)
-                    .unwrap()
-                    .path(),
-            )
+            .method("POST")
+            .uri(task.aggregation_job_creation_uri().unwrap().path())
             .with_authentication_token(task.aggregator_auth_token())
             .header(
                 header::CONTENT_TYPE,
@@ -776,39 +772,42 @@ pub mod test_util {
             &self.http_handler_test.datastore
         }
 
-        pub async fn put_prepared_aggregation_job_init(&self) -> Response<Body> {
-            self.put_aggregation_job_init(&self.aggregation_job_init_req)
+        pub async fn post_prepared_aggregation_job_init(&self) -> Response<Body> {
+            self.post_aggregation_job_init(&self.aggregation_job_init_req)
                 .await
         }
 
-        pub async fn put_prepared_aggregation_job_init_expecting_success(
+        pub async fn post_prepared_aggregation_job_init_expecting_success(
             &self,
-        ) -> AggregationJobResp {
-            self.put_aggregation_job_init_expecting_success(&self.aggregation_job_init_req)
+        ) -> (AggregationJobId, AggregationJobStep, AggregationJobResp) {
+            self.post_aggregation_job_init_expecting_success(&self.aggregation_job_init_req)
                 .await
         }
 
-        pub async fn put_aggregation_job_init(
+        pub async fn post_aggregation_job_init(
             &self,
             aggregation_job_init_req: &AggregationJobInitializeReq,
         ) -> Response<Body> {
-            put_aggregation_job(
+            post_aggregation_job_init(
                 &self.task,
-                &self.aggregation_job_id,
                 aggregation_job_init_req,
                 &self.http_handler_test.router,
             )
             .await
         }
 
-        pub async fn put_aggregation_job_init_expecting_success(
+        pub async fn post_aggregation_job_init_expecting_success(
             &self,
             aggregation_job_init_req: &AggregationJobInitializeReq,
-        ) -> AggregationJobResp {
+        ) -> (AggregationJobId, AggregationJobStep, AggregationJobResp) {
             let mut response = self
-                .put_aggregation_job_init(aggregation_job_init_req)
+                .post_aggregation_job_init(aggregation_job_init_req)
                 .await;
-            assert_eq!(response.status(), StatusCode::CREATED);
+            assert_eq!(response.status(), StatusCode::OK);
+            let (aggregation_job_id, aggregation_job_step) = response
+                .headers()
+                .aggregation_job_id_from_location(*self.task.id())
+                .unwrap();
 
             let aggregation_job_resp: AggregationJobResp =
                 decode_response_body(&mut response).await;
@@ -817,18 +816,11 @@ pub mod test_util {
                 aggregation_job_init_req.verify_inits().len(),
             );
 
-            aggregation_job_resp
-        }
-
-        pub async fn put_aggregation_job_init_expecting_failure(
-            &self,
-            aggregation_job_init_req: &AggregationJobInitializeReq,
-            expected_status: StatusCode,
-        ) {
-            let response = self
-                .put_aggregation_job_init(aggregation_job_init_req)
-                .await;
-            assert_eq!(response.status(), expected_status);
+            (
+                aggregation_job_id,
+                aggregation_job_step,
+                aggregation_job_resp,
+            )
         }
 
         pub async fn get_aggregation_job(
@@ -886,16 +878,22 @@ pub mod test_util {
         }
 
         /// Run the first step of job preparation, returning the helper's [`AggregationJobResp`].
-        pub async fn run_first_step(&self) -> AggregationJobResp {
-            let aggregation_job_resp = self
-                .put_aggregation_job_init_expecting_success(&self.aggregation_job_init_req)
+        pub async fn run_first_step(
+            &self,
+        ) -> (AggregationJobId, AggregationJobStep, AggregationJobResp) {
+            let (aggregation_job_id, aggregation_job_step, aggregation_job_resp) = self
+                .post_aggregation_job_init_expecting_success(&self.aggregation_job_init_req)
                 .await;
             assert_matches!(
                 aggregation_job_resp.verify_resps[0].result(),
                 &VerifyStepResult::Continue { .. }
             );
 
-            aggregation_job_resp
+            (
+                aggregation_job_id,
+                aggregation_job_step,
+                aggregation_job_resp,
+            )
         }
     }
 
@@ -991,7 +989,6 @@ pub mod test_util {
                                     dummy::Vdaf,
                                 >::new(
                                     task_id,
-                                    aggregation_job_id,
                                     aggregation_param,
                                     (),
                                     Interval::minimal(
@@ -1000,10 +997,14 @@ pub mod test_util {
                                     .unwrap(),
                                     match initial_state {
                                         AggregationJobTestInitialState::AwaitingRequest => {
-                                            AggregationJobState::AwaitingRequest
+                                            AggregationJobState::AwaitingRequest {
+                                                helper_aggregation_job_id: aggregation_job_id,
+                                            }
                                         }
                                         AggregationJobTestInitialState::Active => {
-                                            AggregationJobState::Active
+                                            AggregationJobState::Active {
+                                                helper_aggregation_job_id: aggregation_job_id,
+                                            }
                                         }
                                     },
                                     AggregationJobStep::from(0),
@@ -1129,7 +1130,7 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::aggregator::{
-        aggregation_job_continue::test_util::post_aggregation_job_expecting_error,
+        aggregation_job_continue::test_util::post_aggregation_job_continue_expecting_error,
         aggregation_job_init::test_util::AggregationJobInitTestCase,
         http_handlers::test_util::take_problem_details,
     };
@@ -1146,12 +1147,15 @@ mod tests {
             .build()
             .await;
 
+        // Authenticate using a malformed "Authorization: Bearer <token>" header and a
+        // `DAP-Auth-Token` header. The presence of the former should cause an error despite
+        // the latter being present and well formed.
         let request = Request::builder()
-            .method("PUT")
+            .method("POST")
             .uri(
                 test_case
                     .task
-                    .aggregation_job_uri(test_case.aggregation_job_id, None)
+                    .aggregation_job_creation_uri()
                     .unwrap()
                     .path(),
             )
@@ -1195,8 +1199,8 @@ mod tests {
             Vec::from([verify_init]),
         );
 
-        let aggregation_job_resp = test_case
-            .put_aggregation_job_init_expecting_success(&aggregation_job_init_req)
+        let (_, _, aggregation_job_resp) = test_case
+            .post_aggregation_job_init_expecting_success(&aggregation_job_init_req)
             .await;
 
         assert_eq!(
@@ -1213,7 +1217,9 @@ mod tests {
         let test_case = AggregationJobInitTestCase::new().await;
         test_case.run_first_step().await;
 
-        // Put the aggregation job again, but with a different aggregation parameter.
+        // Post a new aggregation job over the same reports, but with a different aggregation
+        // parameter. The job should be created successfully, but the individual report shares
+        // should be rejected as replays since they've been aggregated in the task before.
         let mutated_aggregation_job_init_req = AggregationJobInitializeReq::new(
             0,
             dummy::AggregationParam(test_case.aggregation_param.0 + 1)
@@ -1223,12 +1229,22 @@ mod tests {
             test_case.aggregation_job_init_req.verify_inits().to_vec(),
         );
 
-        test_case
-            .put_aggregation_job_init_expecting_failure(
-                &mutated_aggregation_job_init_req,
-                StatusCode::CONFLICT,
-            )
+        let (job_id, _, response) = test_case
+            .post_aggregation_job_init_expecting_success(&mutated_aggregation_job_init_req)
             .await;
+        for verify_resp in response.verify_resps {
+            assert_eq!(
+                *verify_resp.result(),
+                VerifyStepResult::Reject(ReportError::ReportReplayed),
+            );
+        }
+
+        // All the reports in this job are rejected/failed, thus the job should be finished.
+        let datastore_job = test_case
+            .get_datastore_aggregation_job::<TimeInterval>(job_id)
+            .await
+            .unwrap();
+        assert!(datastore_job.state().is_finished());
     }
 
     #[tokio::test]
@@ -1237,9 +1253,12 @@ mod tests {
         test_case.run_first_step().await;
 
         let verify_inits = test_case.aggregation_job_init_req.verify_inits();
+        let accepted_report_ids: Vec<_> = verify_inits
+            .iter()
+            .map(|verify_init| verify_init.report_share().metadata().id())
+            .collect();
 
-        // Put the aggregation job again, mutating the associated report shares' metadata such that
-        // uniqueness constraints on client_reports are violated
+        // Post other aggregation jobs which overlap with the existing one in various ways.
         for mutated_verify_inits in [
             // Omit a report share that was included previously
             Vec::from(&verify_inits[0..verify_inits.len() - 1]),
@@ -1260,12 +1279,28 @@ mod tests {
                 Vec::new(),
                 mutated_verify_inits,
             );
-            test_case
-                .put_aggregation_job_init_expecting_failure(
-                    &mutated_aggregation_job_init_req,
-                    StatusCode::CONFLICT,
-                )
+            let (job_id, _, response) = test_case
+                .post_aggregation_job_init_expecting_success(&mutated_aggregation_job_init_req)
                 .await;
+
+            for verify_resp in &response.verify_resps {
+                if accepted_report_ids.contains(&verify_resp.report_id()) {
+                    assert_eq!(
+                        *verify_resp.result(),
+                        VerifyStepResult::Reject(ReportError::ReportReplayed)
+                    );
+                } else {
+                    assert_matches!(verify_resp.result(), VerifyStepResult::Continue { .. });
+                }
+            }
+
+            let datastore_job = test_case
+                .get_datastore_aggregation_job::<TimeInterval>(job_id)
+                .await
+                .unwrap();
+            // Some of the responses will be VerifyStepResult::Continue for the leader to run the
+            // next step on its side, but the jobs are finished on the helper side.
+            assert!(datastore_job.state().is_finished());
         }
     }
 
@@ -1302,12 +1337,22 @@ mod tests {
             mutated_verify_inits,
         );
 
-        test_case
-            .put_aggregation_job_init_expecting_failure(
-                &mutated_aggregation_job_init_req,
-                StatusCode::CONFLICT,
-            )
+        let (job_id, _, response) = test_case
+            .post_aggregation_job_init_expecting_success(&mutated_aggregation_job_init_req)
             .await;
+        for verify_resp in response.verify_resps {
+            assert_eq!(
+                *verify_resp.result(),
+                VerifyStepResult::Reject(ReportError::ReportReplayed),
+            );
+        }
+
+        // All the reports in this job are rejected/failed, thus the job should be finished.
+        let datastore_job = test_case
+            .get_datastore_aggregation_job::<TimeInterval>(job_id)
+            .await
+            .unwrap();
+        assert!(datastore_job.state().is_finished());
     }
 
     #[tokio::test]
@@ -1358,8 +1403,8 @@ mod tests {
             ]),
         );
 
-        let aggregation_job_resp = test_case
-            .put_aggregation_job_init_expecting_success(&aggregation_job_init_req)
+        let (_, _, aggregation_job_resp) = test_case
+            .post_aggregation_job_init_expecting_success(&aggregation_job_init_req)
             .await;
         assert_matches!(
             aggregation_job_resp.verify_resps[0].result(),
@@ -1435,8 +1480,8 @@ mod tests {
             ]),
         );
 
-        let aggregation_job_resp = test_case
-            .put_aggregation_job_init_expecting_success(&aggregation_job_init_req)
+        let (_, _, aggregation_job_resp) = test_case
+            .post_aggregation_job_init_expecting_success(&aggregation_job_init_req)
             .await;
         assert_matches!(
             aggregation_job_resp.verify_resps[0].result(),
@@ -1465,7 +1510,7 @@ mod tests {
 
         // Send the aggregation job init request again. We should get an identical response back.
         let aggregation_job_resp_again = test_case
-            .put_aggregation_job_init_expecting_success(&test_case.aggregation_job_init_req)
+            .post_aggregation_job_init_expecting_success(&test_case.aggregation_job_init_req)
             .await;
         assert_eq!(aggregation_job_resp, aggregation_job_resp_again);
     }
@@ -1528,8 +1573,8 @@ mod tests {
             ]),
         );
 
-        let aggregation_job_resp = test_case
-            .put_aggregation_job_init_expecting_success(&aggregation_job_init_req)
+        let (_, _, aggregation_job_resp) = test_case
+            .post_aggregation_job_init_expecting_success(&aggregation_job_init_req)
             .await;
         assert_matches!(
             aggregation_job_resp.verify_resps[0].result(),
@@ -1554,7 +1599,7 @@ mod tests {
             test_case.aggregation_job_init_req.verify_inits().to_vec(),
         );
 
-        let mut response = test_case.put_aggregation_job_init(&request).await;
+        let mut response = test_case.post_aggregation_job_init(&request).await;
         assert_eq!(
             take_problem_details(&mut response).await,
             json!({
@@ -1583,7 +1628,7 @@ mod tests {
             test_case.aggregation_job_init_req.verify_inits().to_vec(),
         );
 
-        let mut response = test_case.put_aggregation_job_init(&request).await;
+        let mut response = test_case.post_aggregation_job_init(&request).await;
         assert_eq!(
             take_problem_details(&mut response).await,
             json!({
@@ -1611,7 +1656,7 @@ mod tests {
             test_case.aggregation_job_init_req.verify_inits().to_vec(),
         );
 
-        let mut response = test_case.put_aggregation_job_init(&request).await;
+        let mut response = test_case.post_aggregation_job_init(&request).await;
         assert_eq!(
             take_problem_details(&mut response).await,
             json!({
@@ -1627,8 +1672,9 @@ mod tests {
     #[tokio::test]
     async fn deletion() {
         let test_case = AggregationJobInitTestCase::new().await;
-        test_case
-            .put_prepared_aggregation_job_init_expecting_success()
+
+        let (aggregation_job_id, _, _) = test_case
+            .post_prepared_aggregation_job_init_expecting_success()
             .await;
 
         // Delete the aggregation job. This should be idempotent.
@@ -1636,7 +1682,7 @@ mod tests {
             let req = Request::delete(
                 test_case
                     .task
-                    .aggregation_job_uri(test_case.aggregation_job_id, None)
+                    .aggregation_job_uri(aggregation_job_id, None)
                     .unwrap()
                     .path(),
             )
@@ -1656,7 +1702,7 @@ mod tests {
                     let aggregation_job = tx
                         .get_aggregation_job_by_dap_id::<0, TimeInterval, dummy::Vdaf>(
                             &task_id,
-                            test_case.aggregation_job_id,
+                            aggregation_job_id,
                         )
                         .await
                         .unwrap()
@@ -1671,7 +1717,7 @@ mod tests {
             .unwrap();
 
         // Subsequent attempts to initialize the job should fail.
-        let mut response = test_case.put_prepared_aggregation_job_init().await;
+        let mut response = test_case.post_prepared_aggregation_job_init().await;
 
         assert_eq!(
             take_problem_details(&mut response).await,
@@ -1680,23 +1726,23 @@ mod tests {
                 "type": "https://docs.divviup.org/references/janus-errors#aggregation-job-deleted",
                 "title": "The aggregation job has been deleted.",
                 "taskid": format!("{}", test_case.task.id()),
-                "aggregation_job_id": format!("{}", test_case.aggregation_job_id),
+                "aggregation_job_id": format!("{}", aggregation_job_id),
             })
         );
 
         // Subsequent attempts to continue the job should fail. It doesn't matter what the contents
         // of the continue request are.
         let continue_req = AggregationJobContinueReq::new(AggregationJobStep::from(1), Vec::new());
-        post_aggregation_job_expecting_error(
+        post_aggregation_job_continue_expecting_error(
             &test_case.task,
-            &test_case.aggregation_job_id,
+            aggregation_job_id,
             &continue_req,
             &test_case.router(),
             StatusCode::GONE,
             "https://docs.divviup.org/references/janus-errors#aggregation-job-deleted",
             "The aggregation job has been deleted.",
             None,
-            Some(&test_case.aggregation_job_id),
+            Some(aggregation_job_id),
         )
         .await;
     }

@@ -36,7 +36,7 @@ use tower::ServiceExt;
 use crate::aggregator::{
     BatchAggregationsIterator,
     aggregation_job_init::test_util::{
-        AggregationJobInitTestCase, VerifyInitGenerator, put_aggregation_job,
+        AggregationJobInitTestCase, VerifyInitGenerator, post_aggregation_job_init,
     },
     http_handlers::{
         test_util::{decode_response_body, take_problem_details, take_response_body},
@@ -55,7 +55,7 @@ async fn init_leader() {
         .build()
         .await;
 
-    let mut response = test_case.put_prepared_aggregation_job_init().await;
+    let mut response = test_case.post_prepared_aggregation_job_init().await;
     assert!(!response.status().is_success());
     let problem_details = take_problem_details(&mut response).await;
     assert_eq!(
@@ -82,7 +82,7 @@ async fn init_leader() {
 #[tokio::test]
 async fn cors() {
     let test_case = AggregationJobInitTestCase::new().await;
-    let response = test_case.put_prepared_aggregation_job_init().await;
+    let response = test_case.post_prepared_aggregation_job_init().await;
     assert!(response.status().is_success(), "{response:?}");
 
     // Check that CORS headers don't bleed over to other routes.
@@ -106,12 +106,12 @@ async fn cors() {
                 .uri(
                     test_case
                         .task
-                        .aggregation_job_uri(test_case.aggregation_job_id, None)
+                        .aggregation_job_creation_uri()
                         .unwrap()
                         .path(),
                 )
                 .header("origin", "https://example.com/")
-                .header("access-control-request-method", "PUT")
+                .header("access-control-request-method", "POST")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -148,11 +148,11 @@ async fn aggregation_job_init_wrong_agg_auth_token() {
         ]),
     ] {
         let mut req = Request::builder()
-            .method(Method::PUT)
+            .method(Method::POST)
             .uri(
                 test_case
                     .task
-                    .aggregation_job_uri(test_case.aggregation_job_id, None)
+                    .aggregation_job_creation_uri()
                     .unwrap()
                     .path(),
             )
@@ -575,8 +575,8 @@ async fn init_sync() {
 
     // Send request, parse response. Do this twice to prove that the request is idempotent.
     for _ in 0..2 {
-        let aggregation_job_resp = test_case
-            .put_aggregation_job_init_expecting_success(&request)
+        let (_, _, aggregation_job_resp) = test_case
+            .post_aggregation_job_init_expecting_success(&request)
             .await;
 
         // Validate response.
@@ -800,7 +800,7 @@ async fn init_async() {
     let mut report_aggregations_results = Vec::new();
     let mut batch_aggregations_results = Vec::new();
     for _ in 0..2 {
-        let mut response = test_case.put_aggregation_job_init(&request).await;
+        let mut response = test_case.post_aggregation_job_init(&request).await;
 
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(take_response_body(&mut response).await, b"");
@@ -944,8 +944,8 @@ async fn leader_selected_batch_already_collected() {
         .await
         .unwrap();
 
-    let aggregation_job_resp = test_case
-        .put_aggregation_job_init_expecting_success(&aggregation_job_init_req)
+    let (_, _, aggregation_job_resp) = test_case
+        .post_aggregation_job_init_expecting_success(&aggregation_job_init_req)
         .await;
 
     assert_eq!(
@@ -980,7 +980,7 @@ async fn leader_selected_missing_batch_id() {
     );
 
     let mut response = test_case
-        .put_aggregation_job_init(&aggregation_job_init_req)
+        .post_aggregation_job_init(&aggregation_job_init_req)
         .await;
 
     assert_eq!(
@@ -1017,7 +1017,7 @@ async fn leader_selected_malformed_batch_id() {
     );
 
     let mut response = test_case
-        .put_aggregation_job_init(&aggregation_job_init_req)
+        .post_aggregation_job_init(&aggregation_job_init_req)
         .await;
 
     assert_eq!(
@@ -1040,8 +1040,8 @@ async fn verify_init_failed() {
         .await;
 
     // Send request, and parse response.
-    let aggregation_job_resp = test_case
-        .put_prepared_aggregation_job_init_expecting_success()
+    let (_, _, aggregation_job_resp) = test_case
+        .post_prepared_aggregation_job_init_expecting_success()
         .await;
 
     for (verify_resp, verify_init) in aggregation_job_resp
@@ -1075,8 +1075,8 @@ async fn verify_step_failed() {
         .await;
 
     // Send request, and parse response.
-    let aggregation_job_resp = test_case
-        .put_prepared_aggregation_job_init_expecting_success()
+    let (_, _, aggregation_job_resp) = test_case
+        .post_prepared_aggregation_job_init_expecting_success()
         .await;
 
     for (verify_resp, verify_init) in aggregation_job_resp
@@ -1115,7 +1115,7 @@ async fn duplicated_report_id() {
         Vec::from([verify_init.clone(), verify_init]),
     );
 
-    let mut response = test_case.put_aggregation_job_init(&request).await;
+    let mut response = test_case.post_aggregation_job_init(&request).await;
 
     let want_status = 400;
     assert_eq!(
@@ -1187,7 +1187,6 @@ async fn partially_replayed_aggregation_init() {
     .map(|pi| *pi.report_share().metadata().id())
     .collect();
 
-    let aggregation_job_id_1 = random();
     let request = AggregationJobInitializeReq::new(
         0,
         agg_param.clone(),
@@ -1195,14 +1194,9 @@ async fn partially_replayed_aggregation_init() {
         Vec::from([verify_init_1.clone(), verify_init_2.clone()]),
     );
 
-    let mut response = put_aggregation_job(
-        &test_case.task,
-        &aggregation_job_id_1,
-        &request,
-        &test_case.test.router,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::CREATED);
+    let mut response =
+        post_aggregation_job_init(&test_case.task, &request, &test_case.test.router).await;
+    assert_eq!(response.status(), StatusCode::OK);
     let aggregate_resp: AggregationJobResp = decode_response_body(&mut response).await;
 
     // Response contains all the reports from the request
@@ -1219,7 +1213,6 @@ async fn partially_replayed_aggregation_init() {
         assert_matches!(resp.result(), &VerifyStepResult::Continue { .. });
     }
 
-    let aggregation_job_id_2 = random();
     let request = AggregationJobInitializeReq::new(
         0,
         agg_param.clone(),
@@ -1233,14 +1226,9 @@ async fn partially_replayed_aggregation_init() {
         ]),
     );
 
-    let mut response = put_aggregation_job(
-        &test_case.task,
-        &aggregation_job_id_2,
-        &request,
-        &test_case.test.router,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::CREATED);
+    let mut response =
+        post_aggregation_job_init(&test_case.task, &request, &test_case.test.router).await;
+    assert_eq!(response.status(), StatusCode::OK);
     let aggregate_resp: AggregationJobResp = decode_response_body(&mut response).await;
 
     // Response contains all the reports from the request

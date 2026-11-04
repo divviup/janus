@@ -11,8 +11,8 @@ use janus_aggregator_core::{
     datastore::{
         Error, Transaction,
         models::{
-            AggregationJob, AggregationJobBase, AggregationJobState, BatchAggregation,
-            BatchAggregationState, ReportAggregation, ReportAggregationBase,
+            AggregationJob, AggregationJobBase, AggregationJobDatastoreId, AggregationJobState,
+            BatchAggregation, BatchAggregationState, ReportAggregation, ReportAggregationBase,
             ReportAggregationMetadata, ReportAggregationMetadataState, ReportAggregationState,
             UnwrittenAggregationJob, UnwrittenReportAggregation,
         },
@@ -70,12 +70,22 @@ where
     task_id: TaskId,
     batch_aggregation_shard_count: u64,
     aggregation_parameter: Option<A::AggregationParam>,
+    /// Generator for keys in aggregation job hashmaps.
+    ///
+    /// Ultimately, an [`AggregationJobDatastoreID`] represents a DB primary key value. But this
+    /// structure's job is to buffer writes to the database, meaning that it can't yet know what
+    /// `id` will be assigned to some job. But we still need to be able to distinguish aggregation
+    /// jobs and map report aggregations to them. So we use synthetic datastore IDs generated from
+    /// this counter, which are used purely within this module. When aggregation jobs and report
+    /// aggregations are written to storage, the datastore assigns a real datastore ID.
+    aggregation_job_datastore_id_counter: AggregationJobDatastoreId,
     #[allow(clippy::type_complexity)]
     aggregation_jobs: HashMap<
-        AggregationJobId,
+        AggregationJobDatastoreId,
         AggregationJobInfo<'a, A::OutputShare, WT::AggregationJob, WT::ReportAggregation>,
     >,
-    by_batch_identifier_index: HashMap<B::BatchIdentifier, HashMap<AggregationJobId, Vec<usize>>>,
+    by_batch_identifier_index:
+        HashMap<B::BatchIdentifier, HashMap<AggregationJobDatastoreId, Vec<usize>>>,
     metrics: Option<AggregationJobWriterMetrics>,
     task_aggregation_counters: TaskAggregationCounter,
 }
@@ -97,6 +107,7 @@ where
             task_id,
             batch_aggregation_shard_count,
             aggregation_parameter: None,
+            aggregation_job_datastore_id_counter: AggregationJobDatastoreId::from(0),
             aggregation_jobs: HashMap::new(),
             by_batch_identifier_index: HashMap::new(),
             metrics,
@@ -177,17 +188,19 @@ where
         assert_eq!(batch_identifiers.len(), report_aggregations.len());
 
         // Modify our state to record this aggregation job. (starting here, failure is not allowed)
+        let datastore_id = self.aggregation_job_datastore_id_counter.increment();
+
         for (idx, batch_identifier) in batch_identifiers.into_iter().enumerate() {
             self.by_batch_identifier_index
                 .entry(batch_identifier)
                 .or_default()
-                .entry(aggregation_job.dap_id())
+                .entry(datastore_id)
                 .or_default()
                 .push(idx);
         }
 
         self.aggregation_jobs.insert(
-            aggregation_job.dap_id(),
+            datastore_id,
             AggregationJobInfo {
                 aggregation_job: Cow::Owned(aggregation_job),
                 report_aggregations,
@@ -216,7 +229,7 @@ where
         &self,
         vdaf: &A,
         tx: &Transaction<'_>,
-    ) -> Result<HashMap<AggregationJobId, Vec<VerifyResp>>, Error> {
+    ) -> Result<HashMap<AggregationJobDatastoreId, Vec<VerifyResp>>, Error> {
         // Read & update state based on the aggregation jobs to be written. We will read batch
         // aggregations, then update aggregation jobs/report aggregations/batch aggregations based
         // on the state we read.
@@ -290,7 +303,8 @@ where
 /// Different implementations and different representations of aggregation jobs and report
 /// aggregations are used in different scenarios.
 ///
-/// For example, if we are creating a new row in the `aggregation_jobs` table, then we use
+/// For example, if we are creating a new row in the `aggregation_jobs` table, then we can't yet
+/// know what [`AggregationJobDatastoreId`] will be assigned, so we would use
 /// [`UnwrittenAggregationJob`]. But if we're updating a row that already exists, then we use an
 /// [`AggregationJob`] value.
 #[async_trait]
@@ -380,6 +394,7 @@ where
     ) -> Result<(), Error> {
         // For new writes (inserts) of aggregation jobs in a non-terminal state, increment
         // aggregation_jobs_created.
+
         if !aggregation_job.state().is_terminal() {
             *batch_aggregation = BatchAggregation::new(
                 *batch_aggregation.task_id(),
@@ -553,7 +568,7 @@ where
     batch_aggregation_ord: u64,
     #[allow(clippy::type_complexity)]
     by_aggregation_job: HashMap<
-        AggregationJobId,
+        AggregationJobDatastoreId,
         AggregationJobInfo<'a, A::OutputShare, WT::AggregationJob, WT::ReportAggregation>,
     >,
     batch_aggregations: HashMap<B::BatchIdentifier, (Operation, BatchAggregation<SEED_SIZE, B, A>)>,
@@ -815,7 +830,9 @@ where
                 .all(|ra| ra.report_aggregation.is_terminal())
             {
                 *aggregation_job.to_mut() =
-                    aggregation_job.with_state(AggregationJobState::Finished);
+                    aggregation_job.with_state(AggregationJobState::Finished {
+                        helper_aggregation_job_id: aggregation_job.dap_id().copied(),
+                    });
             }
         }
     }
@@ -941,7 +958,7 @@ where
 /// (for inserting new jobs).
 #[async_trait]
 pub trait AggregationJobWrite<AggregationParam, PartialBatchIdentifier>: Clone + Debug {
-    fn dap_id(&self) -> AggregationJobId;
+    fn dap_id(&self) -> Option<&AggregationJobId>;
 
     fn aggregation_parameter(&self) -> &AggregationParam;
 
@@ -964,7 +981,7 @@ where
     A: AsyncAggregator<SEED_SIZE>,
     D: Copy + Debug + Send + Sync,
 {
-    fn dap_id(&self) -> AggregationJobId {
+    fn dap_id(&self) -> Option<&AggregationJobId> {
         self.dap_id()
     }
 

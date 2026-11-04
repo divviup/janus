@@ -40,7 +40,7 @@ use prio::{
     flp::gadgets::{Mul, ParallelSum},
     vdaf::prio3::{Prio3, Prio3Count, Prio3Histogram, Prio3Sum, Prio3SumVec},
 };
-use rand::{RngExt, random, rng};
+use rand::{RngExt, rng};
 use tokio::time::{self, Instant, MissedTickBehavior, sleep_until};
 use tokio_util::task::TaskTracker;
 use tracing::{debug, error, info};
@@ -616,10 +616,8 @@ impl AggregationJobCreator {
                                 )
                                 .collect();
 
-                            let aggregation_job_id = random();
                             debug!(
                                 task_id = %task_id,
-                                %aggregation_job_id,
                                 report_count = %agg_job_reports.len(),
                                 "Creating aggregation job"
                             );
@@ -632,11 +630,10 @@ impl AggregationJobCreator {
                                 });
                             let aggregation_job = UnwrittenAggregationJob::new(
                                 task_id,
-                                aggregation_job_id,
                                 (),
                                 (),
                                 client_timestamp_interval,
-                                AggregationJobState::Active,
+                                AggregationJobState::LeaderInit,
                                 AggregationJobStep::from(0),
                             );
 
@@ -745,10 +742,8 @@ impl AggregationJobCreator {
                                 continue;
                             }
 
-                            let aggregation_job_id = random();
                             debug!(
                                 task_id = %task_id,
-                                %aggregation_job_id,
                                 report_count = %agg_job_reports.len(),
                                 "Creating aggregation job"
                             );
@@ -762,11 +757,10 @@ impl AggregationJobCreator {
 
                             let aggregation_job = UnwrittenAggregationJob::new(
                                 task_id,
-                                aggregation_job_id,
                                 aggregation_param.clone(),
                                 (),
                                 client_timestamp_interval,
-                                AggregationJobState::Active,
+                                AggregationJobState::LeaderInit,
                                 AggregationJobStep::from(0),
                             );
                             let report_aggregations: Vec<_> = agg_job_reports
@@ -862,7 +856,6 @@ impl AggregationJobCreator {
 #[cfg(test)]
 mod tests {
     use std::{
-        any::TypeId,
         collections::{HashMap, HashSet},
         iter,
         sync::Arc,
@@ -3252,33 +3245,13 @@ mod tests {
                 })
             })
             .collect();
-        if is_unit_type::<A::AggregationParam>() {
-            for (_, report_id) in &all_seen_report_ids {
-                tx.verify_client_report_scrubbed(task_id, report_id).await;
-            }
-        }
-
-        // Verify that reports aggregated with a non-unit aggregation parameter do not get scrubbed.
-        // We check that a report is scrubbed by reading the report, since reading a report will
-        // fail if the report is scrubbed.
-        if !is_unit_type::<A::AggregationParam>() {
-            for (report_id, agg_param) in want_ra_states.keys() {
-                if all_seen_report_ids.contains(&(agg_param.clone(), report_id)) {
-                    continue;
-                }
-                tx.get_client_report(vdaf, task_id, report_id)
-                    .await
-                    .unwrap();
-            }
+        for (_, report_id) in &all_seen_report_ids {
+            tx.verify_client_report_scrubbed(task_id, report_id).await;
         }
 
         (
             agg_jobs_and_report_ids,
             merge_batch_aggregations_by_batch(batch_aggregations),
         )
-    }
-
-    fn is_unit_type<T: 'static>() -> bool {
-        TypeId::of::<T>() == TypeId::of::<()>()
     }
 }

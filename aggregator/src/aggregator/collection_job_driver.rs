@@ -1096,17 +1096,18 @@ mod tests {
                         .await
                         .unwrap();
 
-                    let aggregation_job_id = random();
+                    let helper_aggregation_job_id = Some(random());
                     let report_timestamp = clock.now().to_time(task.time_precision());
                     let aggregation_job_id = tx
                         .put_aggregation_job(
                             &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                                 *task.id(),
-                                aggregation_job_id,
                                 aggregation_param,
                                 (),
                                 Interval::minimal(report_timestamp).unwrap(),
-                                AggregationJobState::Finished,
+                                AggregationJobState::Finished {
+                                    helper_aggregation_job_id,
+                                },
                                 AggregationJobStep::from(1),
                             ),
                         )
@@ -1259,11 +1260,12 @@ mod tests {
                         .put_aggregation_job(
                             &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                                 *task.id(),
-                                random(),
                                 aggregation_param,
                                 (),
                                 Interval::minimal(report_timestamp).unwrap(),
-                                AggregationJobState::Finished,
+                                AggregationJobState::Finished {
+                                    helper_aggregation_job_id: Some(random()),
+                                },
                                 AggregationJobStep::from(1),
                             ),
                         )

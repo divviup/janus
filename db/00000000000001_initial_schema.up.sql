@@ -267,6 +267,8 @@ CREATE INDEX client_reports_task_and_timestamp_index ON client_reports(task_id, 
 
 -- Specifies the possible state of an aggregation job.
 CREATE TYPE AGGREGATION_JOB_STATE AS ENUM(
+    -- Leader is ready to initialize the job.
+    'LEADER_INIT',
     'ACTIVE',            -- at least one included report is in a non-terminal state, processing can continue at will
     'AWAITING_REQUEST',  -- at least one included report is in a non-terminal state, awaiting a request from the Leader to continue processing
     'FINISHED',          -- all reports have reached a terminal state (FINISHED, FAILED)
@@ -276,9 +278,19 @@ CREATE TYPE AGGREGATION_JOB_STATE AS ENUM(
 
 -- An aggregation job, representing the aggregation of a number of client reports.
 CREATE TABLE aggregation_jobs(
-    id                         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, -- artificial ID, internal-only
+    -- Primary key and unique identifier for the job.
+    --
+    -- Since the DAP aggregation job ID is not always available, this identifier is used in Janus to
+    -- uniquely refer to an aggregation job, but it has no meaning outside of a particular
+    -- aggregator.
+    id                         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     task_id                    BIGINT NOT NULL,                 -- ID of related task
-    aggregation_job_id         BYTEA NOT NULL,                  -- 16-byte AggregationJobID as defined by the DAP specification
+    -- The 16-byte AggregationJobID as defined by DAP. Chosen by the helper.
+    --
+    -- This column is populated for either role if in states AWAITING_REQUEST, FINISHED, ABANDONED
+    -- or DELETED and for helper jobs in state ACTIVE. The column is NULL for leader jobs in state
+    -- ACTIVE, because the helper hasn't yet assigned an aggregation job ID.
+    aggregation_job_id BYTEA,
     aggregation_param          BYTEA NOT NULL,                  -- encoded aggregation parameter (opaque VDAF message)
     batch_id                   BYTEA NOT NULL,                  -- batch ID (leader-selected only; corresponds to identifier in BatchSelector)
     -- The minimal interval, in time precision units, containing all of client timestamps included
@@ -324,7 +336,10 @@ CREATE TYPE REPORT_AGGREGATION_STATE AS ENUM(
 CREATE TABLE report_aggregations(
     id                  BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, -- artificial ID, internal-only
     task_id             BIGINT NOT NULL,                    -- ID of related task
-    aggregation_job_id  BIGINT NOT NULL,                    -- the aggregation job ID this report aggregation is associated with
+    -- The aggregation job this report aggregation is associated with.
+    --
+    -- This value is the primary key `aggregation_jobs.id`, not a DAP `AggregationJobId`.
+    aggregation_job_id  BIGINT NOT NULL,
     ord                 BIGINT NOT NULL,                    -- a value used to specify the ordering of client reports in the aggregation job
     client_report_id    BYTEA NOT NULL,                     -- the client report ID this report aggregation is associated with
     -- the client timestamp this report aggregation is associated with

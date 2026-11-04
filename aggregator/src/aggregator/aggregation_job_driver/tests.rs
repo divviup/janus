@@ -194,7 +194,9 @@ async fn aggregation_job_driver() {
 
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::Finished,
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(test_case.aggregation_job_dap_id),
+            },
             AggregationJobStep::from(2),
             &expected_report_states,
             &[BatchAggregationState::Aggregating {
@@ -360,10 +362,10 @@ async fn leader_sync_time_interval_aggregation_job_init_single_step() {
     let mocked_aggregate_failure = test_case
         .mock_server
         .mock(
-            "PUT",
+            "POST",
             test_case
                 .task
-                .aggregation_job_uri(test_case.aggregation_job_dap_id, None)
+                .aggregation_job_creation_uri()
                 .unwrap()
                 .path(),
         )
@@ -390,7 +392,9 @@ async fn leader_sync_time_interval_aggregation_job_init_single_step() {
     // Run: create an aggregation job driver & try to step the aggregation we've created twice.
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::Finished,
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(test_case.aggregation_job_dap_id),
+            },
             AggregationJobStep::from(1),
             &[
                 (None, ReportAggregationState::Finished),
@@ -454,7 +458,9 @@ async fn leader_sync_time_interval_aggregation_job_init_two_steps() {
 
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::Active,
+            AggregationJobState::Active {
+                helper_aggregation_job_id: test_case.aggregation_job_dap_id,
+            },
             AggregationJobStep::from(1),
             &[(
                 None,
@@ -591,7 +597,6 @@ async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collec
                     .put_aggregation_job(
                         &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                             task_id,
-                            test_case.aggregation_job_dap_id,
                             test_case.aggregation_parameter,
                             (),
                             Interval::new(
@@ -609,7 +614,7 @@ async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collec
                                 ),
                             )
                             .unwrap(),
-                            AggregationJobState::Active,
+                            AggregationJobState::LeaderInit,
                             AggregationJobStep::from(0),
                         ),
                     )
@@ -700,7 +705,9 @@ async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collec
 
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::Finished,
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(test_case.aggregation_job_dap_id),
+            },
             AggregationJobStep::from(1),
             &[
                 (None, ReportAggregationState::Finished),
@@ -736,10 +743,10 @@ async fn leader_sync_leader_selected_aggregation_job_init_single_step() {
     let mocked_aggregate_failure = test_case
         .mock_server
         .mock(
-            "PUT",
+            "POST",
             test_case
                 .task
-                .aggregation_job_uri(test_case.aggregation_job_dap_id, None)
+                .aggregation_job_creation_uri()
                 .unwrap()
                 .path(),
         )
@@ -775,7 +782,9 @@ async fn leader_sync_leader_selected_aggregation_job_init_single_step() {
 
     test_case
         .step_driver_expecting_states::<LeaderSelected>(
-            AggregationJobState::Finished,
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(test_case.aggregation_job_dap_id),
+            },
             AggregationJobStep::from(1),
             &[(None, ReportAggregationState::Finished)],
             &[BatchAggregationState::Aggregating {
@@ -821,7 +830,9 @@ async fn leader_sync_leader_selected_aggregation_job_init_two_steps() {
 
     test_case
         .step_driver_expecting_states::<LeaderSelected>(
-            AggregationJobState::Active,
+            AggregationJobState::Active {
+                helper_aggregation_job_id: test_case.aggregation_job_dap_id,
+            },
             AggregationJobStep::from(1),
             &[(
                 None,
@@ -906,7 +917,9 @@ async fn leader_sync_time_interval_aggregation_job_continue() {
 
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::Finished,
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(test_case.aggregation_job_dap_id),
+            },
             AggregationJobStep::from(2),
             &[(None, ReportAggregationState::Finished)],
             &[BatchAggregationState::Aggregating {
@@ -978,7 +991,9 @@ async fn leader_sync_leader_selected_aggregation_job_continue() {
         .await;
     test_case
         .step_driver_expecting_states::<LeaderSelected>(
-            AggregationJobState::Finished,
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(test_case.aggregation_job_dap_id),
+            },
             AggregationJobStep::from(2),
             &[(None, ReportAggregationState::Finished)],
             &[BatchAggregationState::Aggregating {
@@ -1013,10 +1028,10 @@ async fn leader_async_aggregation_job_init_to_pending() {
     let mocked_aggregation_job_init_request = test_case
         .mock_server
         .mock(
-            "PUT",
+            "POST",
             test_case
                 .task
-                .aggregation_job_uri(test_case.aggregation_job_dap_id, None)
+                .aggregation_job_creation_uri()
                 .unwrap()
                 .path(),
         )
@@ -1037,7 +1052,9 @@ async fn leader_async_aggregation_job_init_to_pending() {
 
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::Active,
+            AggregationJobState::Active {
+                helper_aggregation_job_id: test_case.aggregation_job_dap_id,
+            },
             AggregationJobStep::from(0),
             &[(
                 None,
@@ -1072,10 +1089,10 @@ async fn leader_async_aggregation_job_init_to_pending_two_step() {
     let mocked_aggregation_job_init_request = test_case
         .mock_server
         .mock(
-            "PUT",
+            "POST",
             test_case
                 .task
-                .aggregation_job_uri(test_case.aggregation_job_dap_id, None)
+                .aggregation_job_creation_uri()
                 .unwrap()
                 .path(),
         )
@@ -1096,7 +1113,9 @@ async fn leader_async_aggregation_job_init_to_pending_two_step() {
 
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::Active,
+            AggregationJobState::Active {
+                helper_aggregation_job_id: test_case.aggregation_job_dap_id,
+            },
             AggregationJobStep::from(0),
             &[(
                 None,
@@ -1147,7 +1166,9 @@ async fn leader_async_aggregation_job_continue_to_pending() {
 
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::Active,
+            AggregationJobState::Active {
+                helper_aggregation_job_id: test_case.aggregation_job_dap_id,
+            },
             AggregationJobStep::from(1),
             &[(
                 None,
@@ -1193,7 +1214,9 @@ async fn leader_async_aggregation_job_init_poll_to_pending() {
 
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::Active,
+            AggregationJobState::Active {
+                helper_aggregation_job_id: test_case.aggregation_job_dap_id,
+            },
             AggregationJobStep::from(0),
             &[(
                 None,
@@ -1235,7 +1258,9 @@ async fn leader_async_aggregation_job_init_poll_to_pending_two_step() {
 
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::Active,
+            AggregationJobState::Active {
+                helper_aggregation_job_id: test_case.aggregation_job_dap_id,
+            },
             AggregationJobStep::from(0),
             &[(
                 None,
@@ -1293,7 +1318,9 @@ async fn leader_async_aggregation_job_init_poll_to_finished() {
 
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::Finished,
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(test_case.aggregation_job_dap_id),
+            },
             AggregationJobStep::from(1),
             &[(None, ReportAggregationState::Finished)],
             &[BatchAggregationState::Aggregating {
@@ -1345,7 +1372,9 @@ async fn leader_async_aggregation_job_init_poll_to_continue() {
 
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::Active,
+            AggregationJobState::Active {
+                helper_aggregation_job_id: test_case.aggregation_job_dap_id,
+            },
             AggregationJobStep::from(1),
             &[(
                 None,
@@ -1390,7 +1419,9 @@ async fn leader_async_aggregation_job_continue_poll_to_pending() {
 
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::Active,
+            AggregationJobState::Active {
+                helper_aggregation_job_id: test_case.aggregation_job_dap_id,
+            },
             AggregationJobStep::from(1),
             &[(
                 None,
@@ -1445,7 +1476,9 @@ async fn leader_async_aggregation_job_continue_poll_to_finished() {
 
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::Finished,
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(test_case.aggregation_job_dap_id),
+            },
             AggregationJobStep::from(2),
             &[(None, ReportAggregationState::Finished)],
             &[BatchAggregationState::Aggregating {
@@ -1484,7 +1517,9 @@ async fn helper_async_init_processing_to_finished() {
 
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::Finished,
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(test_case.aggregation_job_dap_id),
+            },
             AggregationJobStep::from(0),
             &[(
                 Some(VerifyResp::new(
@@ -1531,7 +1566,9 @@ async fn helper_async_init_processing_to_continue() {
 
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::AwaitingRequest,
+            AggregationJobState::AwaitingRequest {
+                helper_aggregation_job_id: test_case.aggregation_job_dap_id,
+            },
             AggregationJobStep::from(0),
             &[(
                 Some(VerifyResp::new(
@@ -1580,7 +1617,9 @@ async fn helper_async_continue_processing_to_finished() {
 
     test_case
         .step_driver_expecting_states::<TimeInterval>(
-            AggregationJobState::Finished,
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(test_case.aggregation_job_dap_id),
+            },
             AggregationJobStep::from(1),
             &[(
                 Some(VerifyResp::new(
@@ -1629,7 +1668,9 @@ async fn cancel_aggregation_job_with_helper_status(status: usize) {
 
     old_state.validate_aggregation_job_state_change(
         &new_state,
-        AggregationJobState::Abandoned,
+        AggregationJobState::Abandoned {
+            helper_aggregation_job_id: old_state.aggregation_job.dap_id().copied(),
+        },
         old_state.aggregation_job.step(),
     );
     assert_eq!(old_state.report_aggregations, new_state.report_aggregations);
@@ -1762,7 +1803,9 @@ async fn abandon_failing_aggregation_job_with_retryable_error() {
 
     old_state.validate_aggregation_job_state_change(
         &new_state,
-        AggregationJobState::Abandoned,
+        AggregationJobState::Abandoned {
+            helper_aggregation_job_id: None,
+        },
         AggregationJobStep::from(0),
     );
     old_state.validate_batch_aggregation_state_changes(
@@ -1855,7 +1898,9 @@ async fn abandon_failing_aggregation_job_with_fatal_error() {
 
     old_state.validate_aggregation_job_state_change(
         &new_state,
-        AggregationJobState::Abandoned,
+        AggregationJobState::Abandoned {
+            helper_aggregation_job_id: None,
+        },
         AggregationJobStep::from(0),
     );
     old_state.validate_batch_aggregation_state_changes(

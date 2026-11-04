@@ -252,11 +252,12 @@ mod tests {
                         .put_aggregation_job(
                             &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                                 *task.id(),
-                                helper_aggregation_job_id,
                                 aggregation_param,
                                 (),
                                 Interval::minimal(client_timestamp).unwrap(),
-                                AggregationJobState::Active,
+                                AggregationJobState::Active {
+                                    helper_aggregation_job_id,
+                                },
                                 AggregationJobStep::from(0),
                             ),
                         )
@@ -442,11 +443,12 @@ mod tests {
                         .put_aggregation_job(
                             &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                                 *task.id(),
-                                helper_aggregation_job_id,
                                 aggregation_param,
                                 (),
                                 Interval::minimal(client_timestamp).unwrap(),
-                                AggregationJobState::Active,
+                                AggregationJobState::Active {
+                                    helper_aggregation_job_id,
+                                },
                                 AggregationJobStep::from(0),
                             ),
                         )
@@ -639,11 +641,12 @@ mod tests {
                     let aggregation_job =
                         UnwrittenAggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
                             *task.id(),
-                            random(),
                             aggregation_param,
                             batch_id,
                             Interval::minimal(client_timestamp).unwrap(),
-                            AggregationJobState::Active,
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id: random(),
+                            },
                             AggregationJobStep::from(0),
                         );
                     let job_id = tx.put_aggregation_job(&aggregation_job).await.unwrap();
@@ -840,11 +843,12 @@ mod tests {
                     let aggregation_job =
                         UnwrittenAggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
                             *task.id(),
-                            random(),
                             aggregation_param,
                             batch_id,
                             Interval::minimal(client_timestamp).unwrap(),
-                            AggregationJobState::Active,
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id: random(),
+                            },
                             AggregationJobStep::from(0),
                         );
                     let job_id = tx.put_aggregation_job(&aggregation_job).await.unwrap();

@@ -425,7 +425,6 @@ where
 {
     pub fn new(
         task_id: TaskId,
-        aggregation_job_id: AggregationJobId,
         aggregation_parameter: A::AggregationParam,
         batch_id: B::PartialBatchIdentifier,
         client_timestamp_interval: Interval,
@@ -434,7 +433,6 @@ where
     ) -> Self {
         Self {
             datastore_id: (),
-            aggregation_job_id,
             task_id,
             aggregation_parameter,
             batch_id,
@@ -451,7 +449,6 @@ where
         datastore_id: AggregationJobDatastoreId,
     ) -> AggregationJob<SEED_SIZE, B, A> {
         AggregationJob {
-            aggregation_job_id: self.aggregation_job_id,
             datastore_id,
             task_id: self.task_id,
             aggregation_parameter: self.aggregation_parameter,
@@ -477,13 +474,11 @@ where
 {
     /// Creates a new [`AggregationJob`].
     ///
-    /// `datastore_id` will generally be the primary key value assigned by PostgreSQL when inserting
-    /// into the `aggregation_jobs` table
-    #[allow(clippy::too_many_arguments)]
+    /// `datastore_id` will be the primary key value assigned by PostgreSQL when inserting into the
+    /// `aggregation_jobs` table.
     pub fn new(
-        task_id: TaskId,
         datastore_id: AggregationJobDatastoreId,
-        aggregation_job_id: AggregationJobId,
+        task_id: TaskId,
         aggregation_parameter: A::AggregationParam,
         batch_id: B::PartialBatchIdentifier,
         client_timestamp_interval: Interval,
@@ -492,7 +487,6 @@ where
     ) -> Self {
         Self {
             datastore_id,
-            aggregation_job_id,
             task_id,
             aggregation_parameter,
             batch_id,
@@ -520,8 +514,6 @@ pub struct AggregationJobBase<
     /// Not to be confused with the DAP [`AggregationJobId`], which may be obtained using
     /// [`Self::aggregation_job_id`].
     datastore_id: D,
-    /// The ID of this aggregation job.
-    aggregation_job_id: AggregationJobId,
     /// The ID of the task this aggregation job belongs to.
     task_id: TaskId,
     /// The aggregation parameter this job is run with.
@@ -563,9 +555,15 @@ impl<const SEED_SIZE: usize, B: BatchMode, A: AsyncAggregator<SEED_SIZE>, D: Cop
         &self.task_id
     }
 
-    /// The DAP aggregation job ID of this job.
-    pub fn dap_id(&self) -> AggregationJobId {
-        self.aggregation_job_id
+    /// The DAP aggregation job ID, if any, of this job.
+    pub fn dap_id(&self) -> Option<&AggregationJobId> {
+        self.state.aggregation_job_id()
+    }
+
+    /// The DAP aggregation job ID, if any, of this job, in a form implementing `ToSql` and
+    /// `FromSql`.
+    pub fn dap_id_bytes(&self) -> Option<&[u8; AggregationJobId::LEN]> {
+        self.state.aggregation_job_id_bytes()
     }
 
     /// Returns the aggregation parameter associated with this aggregation job.
@@ -647,50 +645,167 @@ impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>, D: Copy + Debug>
 /// AggregationJobState represents the internal operational state of an aggregation job. This
 /// corresponds to the AGGREGATION_JOB_STATE enum in the schema.
 ///
-/// These are implementation-specific states used for Janus's internal state management.
-/// DAP §4.6 [dap-16] defines aggregation job completion in terms of individual
-/// report verification states (Continued, FinishedWithOutbound, Finished, Rejected), not job-level
-/// states. This enum provides operational states for managing the lifecycle of aggregation
-/// jobs within Janus.
-#[derive(Copy, Clone, Debug, Hash, PartialEq, Eq, ToSql, FromSql)]
-#[postgres(name = "aggregation_job_state")]
+/// These are implementation-specific states used for Janus's internal state management. DAP §4.5
+/// [dap-20] defines aggregation job completion in terms of individual report verification states
+/// (Continued, FinishedWithOutbound, Finished, Rejected), not job-level states. This enum provides
+/// operational states for managing the lifecycle of aggregation jobs within Janus.
+#[derive(Copy, Clone, Debug, Hash, PartialEq, Eq)]
 pub enum AggregationJobState {
-    /// Job is ready for the aggregation job driver to drive. Corresponds to the
-    /// initialization phase in DAP (§4.6.2 [dap-16]).
-    #[postgres(name = "ACTIVE")]
-    Active,
-    /// Helper has completed processing one request and is waiting for the Leader's next
-    /// request. Represents the interval between aggregation rounds in DAP's continuation
-    /// phase (§4.6.3 [dap-16]). The Helper has sent an AggregationJobResp but some reports
-    /// remain in the Continued state awaiting the next AggregationJobContinueReq.
-    #[postgres(name = "AWAITING_REQUEST")]
-    AwaitingRequest,
-    /// All report aggregations have reached a terminal state (Finished or Failed), completing
-    /// the aggregation job lifecycle (§4.6 [dap-16]). Output shares have been committed to
-    /// batch buckets for collection. This is a terminal state indicating normal completion.
-    #[postgres(name = "FINISHED")]
-    Finished,
-    /// Job processing encountered an unrecoverable error and was explicitly abandoned. This is
-    /// an implementation-specific terminal state used for operational issues beyond DAP's
+    /// Job has been scheduled and is ready for the aggregation job driver to initialize.
+    ///
+    /// Corresponds to the leader initialization phase in DAP (§4.5.3.1 [dap-20]). The aggregation
+    /// job ID is not yet known by leaders in this state because the helper has not assigned it, but
+    /// will always be set for the helper.
+    ///
+    /// This state can only be entered by the leader.
+    LeaderInit,
+    /// Job has been scheduled and is ready for the aggregation job driver to drive.
+    ///
+    /// Jobs in this state still need at least one round of preparation. The aggregation job ID has
+    /// been assigned by the helper and is known to this party.
+    ///
+    /// Corresponds to the leader continuation, helper initialization or helper continuation phases
+    /// in DAP (resp. §4.5.4.1, §4.5.3.2, §4.5.4.2 [dap-20]). The aggregation
+    ///
+    /// Both leaders and helpers can enter this state.
+    Active {
+        helper_aggregation_job_id: AggregationJobId,
+    },
+    /// Helper has completed processing one request and is waiting for the Leader's next request.
+    ///
+    /// Represents the interval between aggregation rounds in DAP's continuation phase (§4.5.4
+    /// [dap-20]). The Helper has sent an AggregationJobResp but some reports remain in the
+    /// Continued state awaiting the next AggregationJobContinueReq.
+    ///
+    /// This state can only be entered by helpers.
+    AwaitingRequest {
+        helper_aggregation_job_id: AggregationJobId,
+    },
+    /// All report aggregations have reached a terminal state (Finished or Failed), completing the
+    /// aggregation job lifecycle (§4.5 [dap-20]). Output shares have been committed to batch
+    /// buckets for collection. This is a terminal state indicating normal completion.
+    ///
+    /// The aggregation job ID is not known if it failed early enough in its lifecycle, that is,
+    /// if it failed in the leader before the helper could choose a job ID.
+    ///
+    /// Both leaders and helpers can enter this state.
+    Finished {
+        helper_aggregation_job_id: Option<AggregationJobId>,
+    },
+    /// Job processing encountered an unrecoverable error and was explicitly abandoned.
+    ///
+    /// This is an implementation-specific terminal state used for operational issues beyond DAP's
     /// protocol-level error handling (e.g., excessive lease contention, resource exhaustion).
     /// Unlike Finished, this indicates the job did not complete the DAP aggregation lifecycle
     /// normally.
-    #[postgres(name = "ABANDONED")]
-    Abandoned,
-    /// Job has been marked for deletion, either by garbage collection or by using the HTTP
-    /// DELETE endpoint, and should not be processed further. This is a terminal state used
-    /// during cleanup.
-    #[postgres(name = "DELETED")]
-    Deleted,
+    ///
+    /// The aggregation job ID is not known if the job was abandoned early enough in its lifecycle,
+    /// that is, if the leader abandoned it before the helper could choose a job ID.
+    ///
+    /// Leaders and helpers processing aggregation jobs asynchronusly can enter this state.
+    Abandoned {
+        helper_aggregation_job_id: Option<AggregationJobId>,
+    },
+    /// Job has been marked for deletion, by using the HTTP DELETE endpoint.
+    ///
+    /// The job should not be processed further. This is a terminal state used during cleanup.
+    ///
+    /// Only helpers can enter this state.
+    Deleted {
+        helper_aggregation_job_id: AggregationJobId,
+    },
 }
 
 impl AggregationJobState {
+    pub(super) fn new(
+        code: AggregationJobStateCode,
+        helper_aggregation_job_id: Option<AggregationJobId>,
+    ) -> Result<Self, Error> {
+        match (code, helper_aggregation_job_id) {
+            (AggregationJobStateCode::LeaderInit, None) => Ok(Self::LeaderInit),
+            (AggregationJobStateCode::Active, Some(helper_aggregation_job_id)) => {
+                Ok(Self::Active {
+                    helper_aggregation_job_id,
+                })
+            }
+            (AggregationJobStateCode::AwaitingRequest, Some(helper_aggregation_job_id)) => {
+                Ok(Self::AwaitingRequest {
+                    helper_aggregation_job_id,
+                })
+            }
+            (AggregationJobStateCode::Finished, helper_aggregation_job_id) => Ok(Self::Finished {
+                helper_aggregation_job_id,
+            }),
+            (AggregationJobStateCode::Abandoned, helper_aggregation_job_id) => {
+                Ok(Self::Abandoned {
+                    helper_aggregation_job_id,
+                })
+            }
+            (AggregationJobStateCode::Deleted, Some(helper_aggregation_job_id)) => {
+                Ok(Self::Deleted {
+                    helper_aggregation_job_id,
+                })
+            }
+            _ => Err(Error::DbState(format!(
+                "state is {code:?} but helper_aggregation_job_id is {helper_aggregation_job_id:?}"
+            ))),
+        }
+    }
+
+    /// The [`AggregationJobStateCode`] corresponding to this state.
+    pub(super) fn code(&self) -> AggregationJobStateCode {
+        match self {
+            Self::LeaderInit => AggregationJobStateCode::LeaderInit,
+            Self::Active { .. } => AggregationJobStateCode::Active,
+            Self::AwaitingRequest { .. } => AggregationJobStateCode::AwaitingRequest,
+            Self::Finished { .. } => AggregationJobStateCode::Finished,
+            Self::Abandoned { .. } => AggregationJobStateCode::Abandoned,
+            Self::Deleted { .. } => AggregationJobStateCode::Deleted,
+        }
+    }
+
+    /// The DAP aggregation job ID, if any, of this job.
+    pub(super) fn aggregation_job_id(&self) -> Option<&AggregationJobId> {
+        match self {
+            Self::LeaderInit => None,
+            Self::Abandoned {
+                helper_aggregation_job_id,
+            }
+            | Self::Finished {
+                helper_aggregation_job_id,
+            } => helper_aggregation_job_id.as_ref(),
+            Self::Active {
+                helper_aggregation_job_id,
+            }
+            | Self::AwaitingRequest {
+                helper_aggregation_job_id,
+            }
+            | Self::Deleted {
+                helper_aggregation_job_id,
+            } => Some(helper_aggregation_job_id),
+        }
+    }
+
+    /// The DAP aggregation job ID, if any, of this job, in a form implementing `ToSql` and
+    /// `FromSql`.
+    pub fn aggregation_job_id_bytes(&self) -> Option<&[u8; AggregationJobId::LEN]> {
+        self.aggregation_job_id().map(|id| id.as_ref())
+    }
+
+    /// Whether this state is terminal.
     pub fn is_terminal(&self) -> bool {
-        self.is_deleted() || self.is_abandoned() || self.is_finished()
+        matches!(
+            self,
+            Self::Finished { .. } | Self::Abandoned { .. } | Self::Deleted { .. }
+        )
     }
 
     pub fn is_active(&self) -> bool {
-        matches!(self, Self::Active)
+        matches!(self, Self::Active { .. })
+    }
+
+    pub fn is_awaiting_request(&self) -> bool {
+        matches!(self, Self::AwaitingRequest { .. })
     }
 
     pub fn is_deleted(&self) -> bool {
@@ -698,12 +813,32 @@ impl AggregationJobState {
     }
 
     pub fn is_abandoned(&self) -> bool {
-        matches!(self, Self::Abandoned)
+        matches!(self, Self::Abandoned { .. })
     }
 
     pub fn is_finished(&self) -> bool {
         matches!(self, Self::Finished { .. })
     }
+}
+
+// AggregationJobStateCode exists alongside the public AggregationJobState because there is no
+// apparent way to denote a Postgres enum literal without deriving FromSql/ToSql on a Rust enum
+// type, but it is not possible to derive FromSql/ToSql on a non-C-style enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, FromSql, ToSql)]
+#[postgres(name = "aggregation_job_state")]
+pub(super) enum AggregationJobStateCode {
+    #[postgres(name = "LEADER_INIT")]
+    LeaderInit,
+    #[postgres(name = "ACTIVE")]
+    Active,
+    #[postgres(name = "AWAITING_REQUEST")]
+    AwaitingRequest,
+    #[postgres(name = "FINISHED")]
+    Finished,
+    #[postgres(name = "ABANDONED")]
+    Abandoned,
+    #[postgres(name = "DELETED")]
+    Deleted,
 }
 
 /// LeaseToken represents an opaque value used to determine the identity of a lease.
@@ -865,6 +1000,7 @@ impl AcquiredAggregationJob {
         &self.task_id
     }
 
+    /// The aggregation job datastore ID.
     pub fn aggregation_job_datastore_id(&self) -> AggregationJobDatastoreId {
         self.aggregation_job_datastore_id
     }

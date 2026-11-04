@@ -35,7 +35,7 @@ use rand::random;
 use crate::aggregator::{
     BatchAggregationsIterator,
     aggregation_job_continue::test_util::{
-        post_aggregation_job_and_decode, post_aggregation_job_expecting_error,
+        post_aggregation_job_continue_and_decode, post_aggregation_job_continue_expecting_error,
     },
     http_handlers::test_util::HttpHandlerTest,
     test_util::{
@@ -56,7 +56,7 @@ async fn aggregate_continue_sync() {
     } = HttpHandlerTest::new().await;
 
     let time_precision = TimePrecision::from_seconds(10);
-    let aggregation_job_id = random();
+    let helper_aggregation_job_id = random();
     let task = TaskBuilder::new(
         BatchMode::TimeInterval,
         AggregationMode::Synchronous,
@@ -192,11 +192,12 @@ async fn aggregate_continue_sync() {
                     .put_aggregation_job(
                         &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                             *helper_task.id(),
-                            aggregation_job_id,
                             aggregation_param,
                             (),
                             Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                            AggregationJobState::AwaitingRequest,
+                            AggregationJobState::AwaitingRequest {
+                                helper_aggregation_job_id,
+                            },
                             AggregationJobStep::from(0),
                         ),
                     )
@@ -279,8 +280,13 @@ async fn aggregate_continue_sync() {
     );
 
     // Send request, and parse response.
-    let aggregate_resp =
-        post_aggregation_job_and_decode(&task, &aggregation_job_id, &request, &router).await;
+    let aggregate_resp = post_aggregation_job_continue_and_decode(
+        &task,
+        helper_aggregation_job_id,
+        &request,
+        &router,
+    )
+    .await;
 
     // Validate response.
     assert_eq!(
@@ -327,13 +333,14 @@ async fn aggregate_continue_sync() {
     assert_eq!(
         aggregation_job,
         AggregationJob::new(
-            *task.id(),
             aggregation_job_datastore_id,
-            aggregation_job_id,
+            *task.id(),
             aggregation_param,
             (),
             Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-            AggregationJobState::Finished,
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(helper_aggregation_job_id),
+            },
             AggregationJobStep::from(1),
         )
         .with_last_request_hash(aggregation_job.last_request_hash().unwrap())
@@ -400,7 +407,7 @@ async fn aggregate_continue_async() {
         ..
     } = HttpHandlerTest::new().await;
 
-    let aggregation_job_id = random();
+    let helper_aggregation_job_id = random();
     let time_precision = TimePrecision::from_seconds(10);
     let task = TaskBuilder::new(
         BatchMode::TimeInterval,
@@ -500,11 +507,12 @@ async fn aggregate_continue_async() {
                     .put_aggregation_job(
                         &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                             *helper_task.id(),
-                            aggregation_job_id,
                             aggregation_param,
                             (),
                             Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                            AggregationJobState::AwaitingRequest,
+                            AggregationJobState::AwaitingRequest {
+                                helper_aggregation_job_id,
+                            },
                             AggregationJobStep::from(0),
                         ),
                     )
@@ -553,8 +561,13 @@ async fn aggregate_continue_async() {
     );
 
     // Send request, and parse response.
-    let aggregate_resp =
-        post_aggregation_job_and_decode(&task, &aggregation_job_id, &request, &router).await;
+    let aggregate_resp = post_aggregation_job_continue_and_decode(
+        &task,
+        helper_aggregation_job_id,
+        &request,
+        &router,
+    )
+    .await;
 
     // Validate response was empty.
     assert!(aggregate_resp.is_none());
@@ -590,13 +603,14 @@ async fn aggregate_continue_async() {
     assert_eq!(
         aggregation_job,
         AggregationJob::new(
-            *task.id(),
             aggregation_job_datastore_id,
-            aggregation_job_id,
+            *task.id(),
             aggregation_param,
             (),
             Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-            AggregationJobState::Active,
+            AggregationJobState::Active {
+                helper_aggregation_job_id
+            },
             AggregationJobStep::from(1),
         )
         .with_last_request_hash(aggregation_job.last_request_hash().unwrap())
@@ -826,11 +840,12 @@ async fn aggregate_continue_accumulate_batch_aggregation() {
                     .put_aggregation_job(
                         &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                             *helper_task.id(),
-                            aggregation_job_id_0,
                             aggregation_param,
                             (),
                             Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                            AggregationJobState::Active,
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id: aggregation_job_id_0,
+                            },
                             AggregationJobStep::from(0),
                         ),
                     )
@@ -919,7 +934,8 @@ async fn aggregate_continue_accumulate_batch_aggregation() {
 
     // Send request, and parse response.
     let resp =
-        post_aggregation_job_and_decode(&task, &aggregation_job_id_0, &request, &router).await;
+        post_aggregation_job_continue_and_decode(&task, aggregation_job_id_0, &request, &router)
+            .await;
     assert!(resp.is_some());
 
     // Map the batch aggregation ordinal value to 0, as it may vary due to sharding.
@@ -1141,11 +1157,12 @@ async fn aggregate_continue_accumulate_batch_aggregation() {
                     .put_aggregation_job(
                         &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                             *helper_task.id(),
-                            aggregation_job_id_1,
                             aggregation_param,
                             (),
                             Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                            AggregationJobState::Active,
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id: aggregation_job_id_1,
+                            },
                             AggregationJobStep::from(0),
                         ),
                     )
@@ -1208,7 +1225,8 @@ async fn aggregate_continue_accumulate_batch_aggregation() {
     );
 
     let resp_2 =
-        post_aggregation_job_and_decode(&task, &aggregation_job_id_1, &request, &router).await;
+        post_aggregation_job_continue_and_decode(&task, aggregation_job_id_1, &request, &router)
+            .await;
     assert!(resp_2.is_some());
 
     // Map the batch aggregation ordinal value to 0, as it may vary due to sharding, and merge
@@ -1342,7 +1360,7 @@ async fn aggregate_continue_leader_sends_non_continue_or_finish_transition() {
         &report_id,
         &13,
     );
-    let aggregation_job_id = random();
+    let helper_aggregation_job_id = random();
     let report_metadata = ReportMetadata::new(
         ReportId::from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
         Time::from_seconds_since_epoch(54320, &TimePrecision::from_seconds(1)),
@@ -1370,11 +1388,12 @@ async fn aggregate_continue_leader_sends_non_continue_or_finish_transition() {
                     .put_aggregation_job(
                         &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                             *helper_task.id(),
-                            aggregation_job_id,
                             aggregation_param,
                             (),
                             Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                            AggregationJobState::Active,
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id,
+                            },
                             AggregationJobStep::from(0),
                         ),
                     )
@@ -1409,7 +1428,13 @@ async fn aggregate_continue_leader_sends_non_continue_or_finish_transition() {
         )]),
     );
 
-    let resp = post_aggregation_job_and_decode(&task, &aggregation_job_id, &request, &router).await;
+    let resp = post_aggregation_job_continue_and_decode(
+        &task,
+        helper_aggregation_job_id,
+        &request,
+        &router,
+    )
+    .await;
     let verify_resps =
         assert_matches!(resp, Some(AggregationJobResp{verify_resps}) => verify_resps);
     assert_eq!(verify_resps.len(), 1);
@@ -1460,7 +1485,7 @@ async fn aggregate_continue_verify_step_fails() {
         &report_id,
         &13,
     );
-    let aggregation_job_id = random();
+    let helper_aggregation_job_id = random();
     let report_metadata = ReportMetadata::new(
         report_id,
         Time::from_seconds_since_epoch(54320, &TimePrecision::from_seconds(1)),
@@ -1497,11 +1522,12 @@ async fn aggregate_continue_verify_step_fails() {
                     .put_aggregation_job(
                         &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                             *helper_task.id(),
-                            aggregation_job_id,
                             aggregation_param,
                             (),
                             Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                            AggregationJobState::Active,
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id,
+                            },
                             AggregationJobStep::from(0),
                         ),
                     )
@@ -1539,8 +1565,13 @@ async fn aggregate_continue_verify_step_fails() {
         )]),
     );
 
-    let aggregate_resp =
-        post_aggregation_job_and_decode(&task, &aggregation_job_id, &request, &router).await;
+    let aggregate_resp = post_aggregation_job_continue_and_decode(
+        &task,
+        helper_aggregation_job_id,
+        &request,
+        &router,
+    )
+    .await;
     assert_eq!(
         aggregate_resp,
         Some(AggregationJobResp {
@@ -1585,13 +1616,14 @@ async fn aggregate_continue_verify_step_fails() {
     assert_eq!(
         aggregation_job,
         AggregationJob::new(
-            *task.id(),
             aggregation_job_datastore_id,
-            aggregation_job_id,
+            *task.id(),
             aggregation_param,
             (),
             Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-            AggregationJobState::Finished,
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(helper_aggregation_job_id),
+            },
             AggregationJobStep::from(1),
         )
         .with_last_request_hash(aggregation_job.last_request_hash().unwrap())
@@ -1651,7 +1683,7 @@ async fn aggregate_continue_unexpected_transition() {
         &report_id,
         &13,
     );
-    let aggregation_job_id = random();
+    let helper_aggregation_job_id = random();
     let report_metadata = ReportMetadata::new(
         report_id,
         Time::from_seconds_since_epoch(54320, &TimePrecision::from_seconds(1)),
@@ -1678,11 +1710,12 @@ async fn aggregate_continue_unexpected_transition() {
                     .put_aggregation_job(
                         &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                             *helper_task.id(),
-                            aggregation_job_id,
                             aggregation_param,
                             (),
                             Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                            AggregationJobState::Active,
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id,
+                            },
                             AggregationJobStep::from(0),
                         ),
                     )
@@ -1719,9 +1752,9 @@ async fn aggregate_continue_unexpected_transition() {
         )]),
     );
 
-    post_aggregation_job_expecting_error(
+    post_aggregation_job_continue_expecting_error(
         &task,
-        &aggregation_job_id,
+        helper_aggregation_job_id,
         &request,
         &router,
         StatusCode::BAD_REQUEST,
@@ -1784,7 +1817,7 @@ async fn aggregate_continue_out_of_order_transition() {
         Time::from_seconds_since_epoch(54320, &TimePrecision::from_seconds(1)),
         Vec::new(),
     );
-    let aggregation_job_id = random();
+    let helper_aggregation_job_id = random();
 
     // Setup datastore.
     datastore
@@ -1817,11 +1850,12 @@ async fn aggregate_continue_out_of_order_transition() {
                     .put_aggregation_job(
                         &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                             *helper_task.id(),
-                            aggregation_job_id,
                             aggregation_param,
                             (),
                             Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                            AggregationJobState::Active,
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id,
+                            },
                             AggregationJobStep::from(0),
                         ),
                     )
@@ -1879,9 +1913,9 @@ async fn aggregate_continue_out_of_order_transition() {
             ),
         ]),
     );
-    post_aggregation_job_expecting_error(
+    post_aggregation_job_continue_expecting_error(
         &task,
-        &aggregation_job_id,
+        helper_aggregation_job_id,
         &request,
         &router,
         StatusCode::BAD_REQUEST,
@@ -1915,7 +1949,7 @@ async fn aggregate_continue_for_non_waiting_aggregation() {
     .with_time_precision(time_precision)
     .build();
     let helper_task = task.helper_view().unwrap();
-    let aggregation_job_id = random();
+    let helper_aggregation_job_id = random();
     let report_metadata = ReportMetadata::new(
         ReportId::from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
         Time::from_seconds_since_epoch(54320, &TimePrecision::from_seconds(1)),
@@ -1941,11 +1975,12 @@ async fn aggregate_continue_for_non_waiting_aggregation() {
                     .put_aggregation_job(
                         &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                             *helper_task.id(),
-                            aggregation_job_id,
                             dummy::AggregationParam(0),
                             (),
                             Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                            AggregationJobState::Active,
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id,
+                            },
                             AggregationJobStep::from(0),
                         ),
                     )
@@ -1979,9 +2014,9 @@ async fn aggregate_continue_for_non_waiting_aggregation() {
             },
         )]),
     );
-    post_aggregation_job_expecting_error(
+    post_aggregation_job_continue_expecting_error(
         &task,
-        &aggregation_job_id,
+        helper_aggregation_job_id,
         &request,
         &router,
         StatusCode::BAD_REQUEST,
