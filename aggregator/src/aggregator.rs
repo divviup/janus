@@ -27,7 +27,7 @@ use janus_aggregator_core::{
     AsyncAggregator, AsyncAggregatorWithNoise,
     batch_mode::AccumulableBatchMode,
     datastore::{
-        self, Datastore, Error as DatastoreError, Transaction,
+        self, Datastore, Error as DatastoreError,
         models::{
             AggregateShareJob, AggregateShareJobState, AggregationJobState, CollectionJob,
             CollectionJobState, LeaderStoredReport, ReportAggregation, ReportAggregationState,
@@ -414,11 +414,10 @@ impl Aggregator {
     async fn create_aggregation_job(
         &self,
         task_id: &TaskId,
-        aggregation_job_id: &AggregationJobId,
         req_bytes: &[u8],
         auth_token: Option<AuthenticationToken>,
         taskprov_task_config: Option<&TaskConfiguration>,
-    ) -> Result<Option<AggregationJobResp>, Error> {
+    ) -> Result<(AggregationJobId, Option<Vec<u8>>), Error> {
         let task_aggregator = match self.task_aggregators.get(task_id).await? {
             Some(task_aggregator) => {
                 if task_aggregator.task.role() != &Role::Helper {
@@ -477,7 +476,6 @@ impl Aggregator {
                 &self.metrics,
                 self.cfg.batch_aggregation_shard_count,
                 self.cfg.task_counter_shard_count,
-                aggregation_job_id,
                 taskprov_task_config.is_some(),
                 req_bytes,
             )
@@ -1134,10 +1132,9 @@ impl TaskAggregator {
         metrics: &AggregatorMetrics,
         batch_aggregation_shard_count: u64,
         task_counter_shard_count: u64,
-        aggregation_job_id: &AggregationJobId,
         require_taskbind_extension: bool,
         req_bytes: &[u8],
-    ) -> Result<Option<AggregationJobResp>, Error> {
+    ) -> Result<(AggregationJobId, Option<Vec<u8>>), Error> {
         self.vdaf_ops
             .create_aggregation_job(
                 datastore,
@@ -1146,7 +1143,6 @@ impl TaskAggregator {
                 self.task.as_ref(),
                 batch_aggregation_shard_count,
                 task_counter_shard_count,
-                aggregation_job_id,
                 require_taskbind_extension,
                 req_bytes,
             )
@@ -1548,10 +1544,9 @@ impl VdafOps {
         task: &AggregatorTask,
         batch_aggregation_shard_count: u64,
         task_counter_shard_count: u64,
-        aggregation_job_id: &AggregationJobId,
         require_taskbind_extension: bool,
         req_bytes: &[u8],
-    ) -> Result<Option<AggregationJobResp>, Error> {
+    ) -> Result<(AggregationJobId, Option<Vec<u8>>), Error> {
         match task.batch_mode() {
             task::BatchMode::TimeInterval => {
                 vdaf_ops_dispatch!(self, (vdaf, VdafType, VERIFY_KEY_LENGTH) => {
@@ -1567,7 +1562,6 @@ impl VdafOps {
                         task,
                         batch_aggregation_shard_count,
                         task_counter_shard_count,
-                        aggregation_job_id,
                         require_taskbind_extension,
                         req_bytes,
                     )
@@ -1588,7 +1582,6 @@ impl VdafOps {
                         task,
                         batch_aggregation_shard_count,
                         task_counter_shard_count,
-                        aggregation_job_id,
                         require_taskbind_extension,
                         req_bytes,
                     )
@@ -2092,60 +2085,6 @@ impl VdafOps {
 }
 
 impl VdafOps {
-    async fn check_aggregate_init_idempotency<const SEED_SIZE: usize, B, A>(
-        tx: &Transaction<'_>,
-        vdaf: &A,
-        task_id: &TaskId,
-        request_hash: [u8; 32],
-        mutating_aggregation_job: &UnwrittenAggregationJob<SEED_SIZE, B, A>,
-    ) -> Result<Option<Vec<VerifyResp>>, datastore::Error>
-    where
-        B: AccumulableBatchMode,
-        A: AsyncAggregator<SEED_SIZE>,
-    {
-        let existing_aggregation_job = match tx
-            .get_aggregation_job_by_dap_id::<SEED_SIZE, B, A>(
-                task_id,
-                mutating_aggregation_job.dap_id(),
-            )
-            .await?
-        {
-            Some(existing_aggregation_job) => existing_aggregation_job,
-            None => return Ok(None),
-        };
-
-        if existing_aggregation_job.state() == &AggregationJobState::Deleted {
-            return Err(datastore::Error::User(
-                Error::DeletedAggregationJob(*task_id, mutating_aggregation_job.dap_id()).into(),
-            ));
-        }
-
-        if existing_aggregation_job.last_request_hash() != Some(request_hash) {
-            return Err(datastore::Error::User(
-                Error::ForbiddenMutation {
-                    resource_type: "aggregation job",
-                    identifier: mutating_aggregation_job.dap_id().to_string(),
-                }
-                .into(),
-            ));
-        }
-
-        // This is a repeated request. Send the verification responses we computed last time.
-        return Ok(Some(
-            tx.get_report_aggregations_for_aggregation_job(
-                vdaf,
-                &Role::Helper,
-                task_id,
-                existing_aggregation_job.datastore_id(),
-            )
-            .await?
-            .iter()
-            .filter_map(ReportAggregation::last_verify_resp)
-            .cloned()
-            .collect(),
-        ));
-    }
-
     /// Implements [helper aggregate initialization][1].
     ///
     /// [1]: https://www.ietf.org/archive/id/draft-ietf-ppm-dap-07.html#name-helper-initialization
@@ -2157,16 +2096,13 @@ impl VdafOps {
         task: &AggregatorTask,
         batch_aggregation_shard_count: u64,
         task_counter_shard_count: u64,
-        aggregation_job_id: &AggregationJobId,
         require_taskbind_extension: bool,
         req_bytes: &[u8],
-    ) -> Result<Option<AggregationJobResp>, Error>
+    ) -> Result<(AggregationJobId, Option<Vec<u8>>), Error>
     where
         B: AccumulableBatchMode,
         A: AsyncAggregator<SEED_SIZE>,
     {
-        // Unwrap safety: SHA-256 computed by ring should always be 32 bytes.
-        let request_hash = digest(&SHA256, req_bytes).as_ref().try_into().unwrap();
         // Parse the aggregation job request and call an inner method, so we can decorate it with a
         // tracing span that includes request fields.
         let req =
@@ -2180,14 +2116,16 @@ impl VdafOps {
             task,
             batch_aggregation_shard_count,
             task_counter_shard_count,
-            aggregation_job_id,
             require_taskbind_extension,
             req,
-            request_hash,
         )
         .await
     }
 
+    /// Create a new aggregation job.
+    ///
+    /// Returns the assigned aggregation job ID and a serialized `AggregationJobResp`, if job
+    /// initialization was handled synchronously.
     #[tracing::instrument(
         skip_all,
         fields(verification_key_id = req.verification_key_id()),
@@ -2201,11 +2139,9 @@ impl VdafOps {
         task: &AggregatorTask,
         batch_aggregation_shard_count: u64,
         task_counter_shard_count: u64,
-        aggregation_job_id: &AggregationJobId,
         require_taskbind_extension: bool,
         req: AggregationJobInitializeReq,
-        request_hash: [u8; 32],
-    ) -> Result<Option<AggregationJobResp>, Error>
+    ) -> Result<(AggregationJobId, Option<Vec<u8>>), Error>
     where
         B: AccumulableBatchMode,
         A: AsyncAggregator<SEED_SIZE>,
@@ -2256,17 +2192,6 @@ impl VdafOps {
             .fold(Interval::EMPTY, |interval, timestamp| {
                 interval.merged_with(&timestamp).unwrap()
             });
-        let aggregation_job = UnwrittenAggregationJob::<SEED_SIZE, B, A>::new(
-            *task.id(),
-            *aggregation_job_id,
-            A::AggregationParam::get_decoded(req.aggregation_parameter())
-                .map_err(Error::MessageDecode)?,
-            partial_batch_identifier,
-            client_timestamp_interval,
-            AggregationJobState::AwaitingRequest,
-            AggregationJobStep::from(0),
-        )
-        .with_last_request_hash(request_hash);
 
         let report_aggregations = req
             .verify_inits()
@@ -2287,99 +2212,50 @@ impl VdafOps {
             })
             .collect::<Result<Vec<_>, Error>>()?;
 
-        match task.aggregation_mode() {
-            Some(AggregationMode::Synchronous) => {
-                Self::create_aggregation_job_sync(
-                    datastore,
+        let aggregation_param = A::AggregationParam::get_decoded(req.aggregation_parameter())
+            .map_err(Error::MessageDecode)?;
+        let helper_aggregation_job_id = req.derive_id().map_err(|e| Error::Internal(e.into()))?;
+
+        let aggregation_mode = task
+            .aggregation_mode()
+            .ok_or_else(|| Error::Internal("task has no aggregation mode".into()))?;
+        let (aggregation_job_state, report_aggregations) = match aggregation_mode {
+            AggregationMode::Synchronous => (
+                AggregationJobState::AwaitingRequest {
+                    helper_aggregation_job_id,
+                },
+                compute_helper_aggregate_init(
+                    datastore.clock(),
                     hpke_keypairs,
                     vdaf,
-                    metrics,
+                    metrics.clone().into(),
                     task,
-                    batch_aggregation_shard_count,
-                    task_counter_shard_count,
-                    request_hash,
-                    aggregation_job,
+                    &aggregation_param,
                     report_aggregations,
                 )
-                .await
-            }
+                .await?,
+            ),
+            AggregationMode::Asynchronous => (
+                AggregationJobState::Active {
+                    helper_aggregation_job_id,
+                },
+                report_aggregations
+                    .into_iter()
+                    .map(|ra| WritableReportAggregation::new(ra, None))
+                    .collect(),
+            ),
+        };
 
-            Some(AggregationMode::Asynchronous) => {
-                Self::create_aggregation_job_async(
-                    datastore,
-                    vdaf,
-                    metrics,
-                    task,
-                    batch_aggregation_shard_count,
-                    task_counter_shard_count,
-                    request_hash,
-                    aggregation_job,
-                    report_aggregations,
-                )
-                .await
-            }
+        let aggregation_job = UnwrittenAggregationJob::<SEED_SIZE, B, A>::new(
+            *task.id(),
+            A::AggregationParam::get_decoded(req.aggregation_parameter())
+                .map_err(Error::MessageDecode)?,
+            partial_batch_identifier,
+            client_timestamp_interval,
+            aggregation_job_state,
+            AggregationJobStep::from(0),
+        );
 
-            None => Err(Error::Internal("task has no aggregation mode".into())),
-        }
-    }
-
-    // All report aggregations must be in the HelperInitProcessing state.
-    async fn create_aggregation_job_sync<const SEED_SIZE: usize, B, A>(
-        datastore: Arc<Datastore>,
-        hpke_keypairs: Arc<HpkeKeypairCache>,
-        vdaf: &A,
-        metrics: &AggregatorMetrics,
-        task: &AggregatorTask,
-        batch_aggregation_shard_count: u64,
-        task_counter_shard_count: u64,
-        request_hash: [u8; 32],
-        aggregation_job: UnwrittenAggregationJob<SEED_SIZE, B, A>,
-        report_aggregations: Vec<UnwrittenReportAggregation<SEED_SIZE, A>>,
-    ) -> Result<Option<AggregationJobResp>, Error>
-    where
-        B: AccumulableBatchMode,
-        A: AsyncAggregator<SEED_SIZE>,
-    {
-        // Check if this is a repeated request, and if it is the same as before, send
-        // the same response as last time.
-        let report_aggregations = Arc::new(report_aggregations);
-        if let Some(verify_resps) = datastore
-            .run_tx("aggregate_init_idempotecy", |tx| {
-                let vdaf = vdaf.clone();
-                let task_id = *task.id();
-                let aggregation_job = aggregation_job.clone();
-
-                Box::pin(async move {
-                    Self::check_aggregate_init_idempotency(
-                        tx,
-                        &vdaf,
-                        &task_id,
-                        request_hash,
-                        &aggregation_job,
-                    )
-                    .await
-                })
-            })
-            .await?
-        {
-            return Ok(Some(AggregationJobResp { verify_resps }));
-        }
-
-        let report_aggregations = Arc::unwrap_or_clone(report_aggregations);
-
-        // Compute the next aggregation step.
-        let report_aggregations = compute_helper_aggregate_init(
-            datastore.clock(),
-            hpke_keypairs,
-            vdaf,
-            metrics.clone().into(),
-            task,
-            aggregation_job.aggregation_parameter(),
-            report_aggregations,
-        )
-        .await?;
-
-        // Store data to datastore.
         let verify_resps = Self::create_aggregation_job_write(
             datastore,
             vdaf,
@@ -2387,48 +2263,30 @@ impl VdafOps {
             task,
             batch_aggregation_shard_count,
             task_counter_shard_count,
-            request_hash,
+            helper_aggregation_job_id,
             aggregation_job,
             report_aggregations,
         )
         .await?;
 
-        Ok(Some(AggregationJobResp { verify_resps }))
-    }
+        let resp = match aggregation_mode {
+            AggregationMode::Synchronous => Some(
+                AggregationJobResp { verify_resps }
+                    .get_encoded()
+                    .map_err(Error::MessageEncode)?,
+            ),
+            AggregationMode::Asynchronous => {
+                if !verify_resps.is_empty() {
+                    return Err(Error::Internal(
+                        "async create aggregation job should yield no VerifyResps".into(),
+                    ));
+                }
 
-    // All report aggregations must be in the HelperInitProcessing state.
-    async fn create_aggregation_job_async<const SEED_SIZE: usize, B, A>(
-        datastore: Arc<Datastore>,
-        vdaf: &A,
-        metrics: &AggregatorMetrics,
-        task: &AggregatorTask,
-        batch_aggregation_shard_count: u64,
-        task_counter_shard_count: u64,
-        request_hash: [u8; 32],
-        aggregation_job: UnwrittenAggregationJob<SEED_SIZE, B, A>,
-        report_aggregations: Vec<UnwrittenReportAggregation<SEED_SIZE, A>>,
-    ) -> Result<Option<AggregationJobResp>, Error>
-    where
-        B: AccumulableBatchMode,
-        A: AsyncAggregator<SEED_SIZE>,
-    {
-        Self::create_aggregation_job_write(
-            datastore,
-            vdaf,
-            metrics,
-            task,
-            batch_aggregation_shard_count,
-            task_counter_shard_count,
-            request_hash,
-            aggregation_job.with_state(AggregationJobState::Active),
-            report_aggregations
-                .into_iter()
-                .map(|ra| WritableReportAggregation::new(ra, None))
-                .collect(),
-        )
-        .await?;
+                None
+            }
+        };
 
-        Ok(None)
+        Ok((helper_aggregation_job_id, resp))
     }
 
     async fn create_aggregation_job_write<const SEED_SIZE: usize, B, A>(
@@ -2438,7 +2296,7 @@ impl VdafOps {
         task: &AggregatorTask,
         batch_aggregation_shard_count: u64,
         task_counter_shard_count: u64,
-        request_hash: [u8; 32],
+        aggregation_job_id: AggregationJobId,
         aggregation_job: UnwrittenAggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<
             WritableReportAggregation<A::OutputShare, UnwrittenReportAggregation<SEED_SIZE, A>>,
@@ -2461,20 +2319,33 @@ impl VdafOps {
                 let task_aggregation_counters = task_aggregation_counters.clone();
 
                 Box::pin(async move {
-                    // Check if this is a repeated request, and if it is the same as before, send
-                    // the same response as last time. We check during the write transaction, even
-                    // if we have checked before, to avoid the possibility of races for concurrent
-                    // requests.
-                    if let Some(verify_resps) = Self::check_aggregate_init_idempotency(
-                        tx,
-                        &vdaf,
-                        &task_id,
-                        request_hash,
-                        &aggregation_job,
-                    )
-                    .await?
+                    // Check if we have already created this aggregation job.
+                    if let Some(existing_aggregation_job) = tx
+                        .get_aggregation_job_by_dap_id::<SEED_SIZE, B, A>(
+                            &task_id,
+                            aggregation_job_id,
+                        )
+                        .await?
                     {
-                        return Ok(verify_resps);
+                        if existing_aggregation_job.state().is_deleted() {
+                            return Err(datastore::Error::User(
+                                Error::DeletedAggregationJob(task_id, aggregation_job_id).into(),
+                            ));
+                        }
+
+                        // This is a repeated request. Send the verification responses we computed
+                        // last time.
+                        return Ok(tx
+                            .get_report_aggregations_for_aggregation_job(
+                                &vdaf,
+                                &Role::Helper,
+                                &task_id,
+                                existing_aggregation_job.datastore_id(),
+                            )
+                            .await?
+                            .into_iter()
+                            .filter_map(|ra| ra.last_verify_resp().cloned())
+                            .collect());
                     }
 
                     // Write report shares, and ensure this isn't a repeated report aggregation.
@@ -2511,7 +2382,7 @@ impl VdafOps {
                     let verify_resps_by_agg_job = aggregation_job_writer.write(&vdaf, tx).await?;
                     // Unwrap safety: we only write a single job so the first entry in the result
                     // must be our verify responses.
-                    Ok(verify_resps_by_agg_job.into_iter().next().unwrap().1)
+                    Ok(verify_resps_by_agg_job.into_iter().next().unwrap())
                 })
             })
             .await?;
@@ -2756,7 +2627,9 @@ impl VdafOps {
                         ),
                         AggregationMode::Asynchronous => {
                             aggregation_job =
-                                aggregation_job.with_state(AggregationJobState::Active);
+                                aggregation_job.with_state(AggregationJobState::Active {
+                                    helper_aggregation_job_id: aggregation_job_id,
+                                });
                             report_aggregations_to_write.extend(
                                 report_aggregations
                                     .into_iter()
@@ -2786,7 +2659,7 @@ impl VdafOps {
                     let verify_resps_by_agg_job = aggregation_job_writer.write(&vdaf, tx).await?;
                     // Unwrap safety: we only write a single job so the first entry in the result
                     // must be our verify responses.
-                    Ok(verify_resps_by_agg_job.into_iter().next().unwrap().1)
+                    Ok(verify_resps_by_agg_job.into_iter().next().unwrap())
                 })
             })
             .await?;
@@ -2875,28 +2748,38 @@ impl VdafOps {
 
                     // Return a value based on the report aggregations.
                     Ok(match aggregation_job.state() {
-                        AggregationJobState::Active => None,
+                        AggregationJobState::Active { .. } => None,
 
-                        AggregationJobState::AwaitingRequest | AggregationJobState::Finished => {
-                            Some(AggregationJobResp {
-                                verify_resps: report_aggregations
-                                    .into_iter()
-                                    .filter_map(|ra| ra.last_verify_resp().cloned())
-                                    .collect(),
-                            })
-                        }
+                        AggregationJobState::AwaitingRequest { .. }
+                        | AggregationJobState::Finished { .. } => Some(AggregationJobResp {
+                            verify_resps: report_aggregations
+                                .into_iter()
+                                .filter_map(|ra| ra.last_verify_resp().cloned())
+                                .collect(),
+                        }),
 
-                        AggregationJobState::Abandoned => {
+                        AggregationJobState::Abandoned { .. } => {
                             return Err(datastore::Error::User(
-                                Error::AbandonedAggregationJob(task_id, aggregation_job.dap_id())
+                                Error::AbandonedAggregationJob(task_id, Some(aggregation_job_id))
                                     .into(),
                             ));
                         }
 
-                        AggregationJobState::Deleted => {
+                        AggregationJobState::Deleted {
+                            helper_aggregation_job_id,
+                        } => {
                             return Err(datastore::Error::User(
-                                Error::DeletedAggregationJob(task_id, aggregation_job.dap_id())
+                                Error::DeletedAggregationJob(task_id, *helper_aggregation_job_id)
                                     .into(),
+                            ));
+                        }
+
+                        AggregationJobState::LeaderInit => {
+                            return Err(datastore::Error::User(
+                                Error::Internal(
+                                    "helper aggregation job cannot be in state LeaderInit".into(),
+                                )
+                                .into(),
                             ));
                         }
                     })
@@ -2931,7 +2814,9 @@ impl VdafOps {
                                     .into(),
                             )
                         })?
-                        .with_state(AggregationJobState::Deleted);
+                        .with_state(AggregationJobState::Deleted {
+                            helper_aggregation_job_id: aggregation_job_id,
+                        });
 
                     tx.update_aggregation_job(&aggregation_job).await?;
 

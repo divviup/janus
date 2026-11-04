@@ -1783,7 +1783,7 @@ WHERE task_id = $1 AND UPPER(client_timestamp_interval) >= $2",
 WITH incomplete_jobs AS (
     SELECT aggregation_jobs.id FROM aggregation_jobs
     JOIN tasks ON tasks.id = aggregation_jobs.task_id
-    WHERE aggregation_jobs.state = 'ACTIVE'
+    WHERE aggregation_jobs.state IN ('LEADER_INIT', 'ACTIVE')
     AND aggregation_jobs.lease_expiry <= $2
     AND UPPER(aggregation_jobs.client_timestamp_interval) >=
         COALESCE(($3 - tasks.report_expiry_age) / tasks.time_precision, 0)
@@ -1942,14 +1942,14 @@ RETURNING id",
                 &stmt,
                 &[
                     /* task_id */ &task_info.pkey,
-                    /* aggregation_job_id */ aggregation_job.dap_id().as_ref(),
+                    /* aggregation_job_id */ &aggregation_job.dap_id_bytes(),
                     /* aggregation_param */
                     &aggregation_job.aggregation_parameter().get_encoded()?,
                     /* batch_id */
                     &aggregation_job.partial_batch_identifier().get_encoded()?,
                     /* client_timestamp_interval */
                     &SqlInterval::from(*aggregation_job.client_timestamp_interval()),
-                    /* state */ &aggregation_job.state(),
+                    /* state */ &aggregation_job.state().code(),
                     /* step */ &(u16::from(aggregation_job.step()) as i32),
                     /* last_request_hash */ &aggregation_job.last_request_hash(),
                     /* created_at */ &now,
@@ -1987,20 +1987,22 @@ UPDATE aggregation_jobs SET
     state = $1,
     step = $2,
     last_request_hash = $3,
-    updated_at = $4,
-    updated_by = $5
-WHERE aggregation_jobs.task_id = $6
-  AND aggregation_jobs.id = $7
-  AND UPPER(aggregation_jobs.client_timestamp_interval) >= $8",
+    aggregation_job_id = $4,
+    updated_at = $5,
+    updated_by = $6
+WHERE aggregation_jobs.task_id = $7
+  AND aggregation_jobs.id = $8
+  AND UPPER(aggregation_jobs.client_timestamp_interval) >= $9",
             )
             .await?;
         check_single_row_mutation(
             self.execute(
                 &stmt,
                 &[
-                    /* state */ &aggregation_job.state(),
+                    /* state */ &aggregation_job.state().code(),
                     /* step */ &(u16::from(aggregation_job.step()) as i32),
                     /* last_request_hash */ &aggregation_job.last_request_hash(),
+                    /* aggregation_job_id */ &aggregation_job.dap_id_bytes(),
                     /* updated_at */ &now,
                     /* updated_by */ &self.name,
                     /* task_id */ &task_info.pkey,
@@ -2407,7 +2409,7 @@ ON CONFLICT(task_id, aggregation_job_id, ord) DO UPDATE
                         &stmt,
                         &[
                             /* task_id */ &task_info.pkey,
-                            /* aggregation_job.id */ &aggregation_job_datastore_id,
+                            /* id */ &aggregation_job_datastore_id,
                             /* ord */
                             &TryInto::<i64>::try_into(report_aggregation_metadata.ord())?,
                             /* client_report_id */
