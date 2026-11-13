@@ -3,9 +3,9 @@ use axum::body::Body;
 use http::{Request, StatusCode};
 use janus_aggregator_core::{
     datastore::models::{
-        AggregationJob, AggregationJobState, BatchAggregation, BatchAggregationState,
-        CollectionJob, CollectionJobState, LeaderStoredReport, ReportAggregation,
-        ReportAggregationState,
+        AggregationJobState, BatchAggregation, BatchAggregationState, CollectionJob,
+        CollectionJobState, LeaderStoredReport, ReportAggregation, ReportAggregationState,
+        UnwrittenAggregationJob,
     },
     task::{
         AggregationMode, BatchMode,
@@ -100,12 +100,12 @@ impl CollectionJobTestCase {
 
     pub(super) async fn get_collection_job_with_auth_token(
         &self,
-        collection_job_id: &CollectionJobId,
+        collection_job_id: CollectionJobId,
         auth_token: Option<&AuthenticationToken>,
     ) -> http::Response<Body> {
         let mut builder = Request::builder().method("GET").uri(
             self.task
-                .collection_job_uri(*collection_job_id)
+                .collection_job_uri(collection_job_id)
                 .unwrap()
                 .path(),
         );
@@ -122,7 +122,7 @@ impl CollectionJobTestCase {
 
     pub(super) async fn get_collection_job(
         &self,
-        collection_job_id: &CollectionJobId,
+        collection_job_id: CollectionJobId,
     ) -> http::Response<Body> {
         self.get_collection_job_with_auth_token(
             collection_job_id,
@@ -133,7 +133,7 @@ impl CollectionJobTestCase {
 
     pub(super) async fn delete_collection_job(
         &self,
-        collection_job_id: &CollectionJobId,
+        collection_job_id: CollectionJobId,
     ) -> http::Response<Body> {
         self.test
             .router
@@ -143,7 +143,7 @@ impl CollectionJobTestCase {
                     .method("DELETE")
                     .uri(
                         self.task
-                            .collection_job_uri(*collection_job_id)
+                            .collection_job_uri(collection_job_id)
                             .unwrap()
                             .path(),
                     )
@@ -186,18 +186,23 @@ impl CollectionJobTestCase {
                 let task = self.task.clone();
                 Box::pin(async move {
                     let client_timestamp_interval = Interval::minimal(time).unwrap();
-                    let aggregation_job_id = random();
-                    tx.put_aggregation_job(&AggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
-                        *task.id(),
-                        aggregation_job_id,
-                        dummy::AggregationParam::default(),
-                        batch_id,
-                        client_timestamp_interval,
-                        AggregationJobState::Finished,
-                        AggregationJobStep::from(1),
-                    ))
-                    .await
-                    .unwrap();
+                    let job_id = tx
+                        .put_aggregation_job(&UnwrittenAggregationJob::<
+                            0,
+                            LeaderSelected,
+                            dummy::Vdaf,
+                        >::new(
+                            *task.id(),
+                            dummy::AggregationParam::default(),
+                            batch_id,
+                            client_timestamp_interval,
+                            AggregationJobState::Finished {
+                                helper_aggregation_job_id: Some(random()),
+                            },
+                            AggregationJobStep::from(1),
+                        ))
+                        .await
+                        .unwrap();
                     for ord in 0..report_count {
                         let report = LeaderStoredReport::new_dummy(*task.id(), time);
                         tx.put_client_report(&report).await.unwrap();
@@ -206,7 +211,7 @@ impl CollectionJobTestCase {
                             .unwrap();
                         tx.put_report_aggregation(&ReportAggregation::new(
                             *task.id(),
-                            aggregation_job_id,
+                            job_id,
                             *report.metadata().id(),
                             time,
                             ord,
@@ -254,25 +259,28 @@ impl CollectionJobTestCase {
                     let client_timestamp_interval =
                         Interval::minimal(*report.metadata().time()).unwrap();
                     let batch_interval = client_timestamp_interval;
-                    let aggregation_job_id = random();
                     tx.put_client_report(&report).await.unwrap();
                     tx.scrub_client_report(report.task_id(), report.metadata().id())
                         .await
                         .unwrap();
-                    tx.put_aggregation_job(&AggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
-                        *task.id(),
-                        aggregation_job_id,
-                        dummy::AggregationParam::default(),
-                        (),
-                        client_timestamp_interval,
-                        AggregationJobState::Finished,
-                        AggregationJobStep::from(1),
-                    ))
-                    .await
-                    .unwrap();
+                    let job_id = tx
+                        .put_aggregation_job(
+                            &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                                *task.id(),
+                                dummy::AggregationParam::default(),
+                                (),
+                                client_timestamp_interval,
+                                AggregationJobState::Finished {
+                                    helper_aggregation_job_id: Some(random()),
+                                },
+                                AggregationJobStep::from(1),
+                            ),
+                        )
+                        .await
+                        .unwrap();
                     tx.put_report_aggregation(&ReportAggregation::new(
                         *task.id(),
-                        aggregation_job_id,
+                        job_id,
                         *report.metadata().id(),
                         time,
                         0,
@@ -321,7 +329,7 @@ impl CollectionJobTestCase {
 
         let mut response = self.post_collection_job(&request).await;
         assert_eq!(response.status(), StatusCode::OK);
-        let collection_job_id = ids_from_collection_job_response(*self.task.id(), &response);
+        let collection_job_id = collection_job_id_from_response(*self.task.id(), &response);
 
         let got_collection_job = self
             .test
@@ -352,7 +360,7 @@ impl CollectionJobTestCase {
         assert_eq!(want_collection_job, got_collection_job);
         assert!(take_response_body(&mut response).await.is_empty());
 
-        let mut response = self.get_collection_job(&collection_job_id).await;
+        let mut response = self.get_collection_job(collection_job_id).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert!(response.headers().get(http::header::CONTENT_TYPE).is_none());
         assert!(take_response_body(&mut response).await.is_empty());
@@ -412,7 +420,7 @@ impl CollectionJobTestCase {
             .await
             .unwrap();
 
-        let mut response = self.get_collection_job(&collection_job_id).await;
+        let mut response = self.get_collection_job(collection_job_id).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers().get("content-type").unwrap(),
@@ -511,11 +519,11 @@ impl CollectionJobTestCase {
         for request in requests.clone() {
             let mut response = self.post_collection_job(&request).await;
             assert_eq!(response.status(), StatusCode::OK);
-            let collection_job_id = ids_from_collection_job_response(*self.task.id(), &response);
+            let collection_job_id = collection_job_id_from_response(*self.task.id(), &response);
             collection_job_ids.push(collection_job_id);
             assert!(take_response_body(&mut response).await.is_empty());
 
-            let mut response = self.get_collection_job(&collection_job_id).await;
+            let mut response = self.get_collection_job(collection_job_id).await;
             assert_eq!(response.status(), StatusCode::OK);
             assert!(response.headers().get(http::header::CONTENT_TYPE).is_none());
             assert!(take_response_body(&mut response).await.is_empty());
@@ -583,7 +591,7 @@ impl CollectionJobTestCase {
                 panic!("unexpected batch ID");
             }
 
-            let mut response = self.get_collection_job(&collection_job_id).await;
+            let mut response = self.get_collection_job(collection_job_id).await;
             assert_eq!(
                 response.headers().get("content-type").unwrap(),
                 CollectionJobResp::MEDIA_TYPE,
@@ -765,7 +773,7 @@ impl CollectionJobTestCaseBuilder {
 /// Parse collection job ID out of response location header.
 ///
 /// Panics if header is missing from response or value is malformed.
-pub(super) fn ids_from_collection_job_response(
+pub(super) fn collection_job_id_from_response(
     task_id: TaskId,
     response: &http::Response<Body>,
 ) -> CollectionJobId {
@@ -819,7 +827,7 @@ async fn collection_job_success_leader_selected() {
     // the completed collection job without needing a further GET.
     let mut response = test_case.post_collection_job(&request).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let collection_job_id_again = ids_from_collection_job_response(*test_case.task.id(), &response);
+    let collection_job_id_again = collection_job_id_from_response(*test_case.task.id(), &response);
     assert_eq!(collection_job_id, collection_job_id_again);
     assert_eq!(
         response.headers().get("content-type").unwrap(),
@@ -866,7 +874,7 @@ async fn collection_job_post_idempotence_time_interval() {
             .await;
         assert_eq!(response.status(), StatusCode::OK);
         let created_collection_job_id =
-            ids_from_collection_job_response(*test_case.task.id(), &response);
+            collection_job_id_from_response(*test_case.task.id(), &response);
         if let Some(collection_job_id) = collection_job_id {
             assert_eq!(created_collection_job_id, collection_job_id);
         } else {
@@ -889,7 +897,7 @@ async fn collection_job_post_idempotence_time_interval() {
         ))
         .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let next_collection_job_id = ids_from_collection_job_response(*test_case.task.id(), &response);
+    let next_collection_job_id = collection_job_id_from_response(*test_case.task.id(), &response);
     assert_ne!(collection_job_id.unwrap(), next_collection_job_id);
 
     // There should only be two collection jobs despite three successful POSTs
@@ -973,7 +981,7 @@ async fn collection_job_post_idempotence_leader_selected() {
             .await;
         assert_eq!(response.status(), StatusCode::OK);
         let created_collection_job_id =
-            ids_from_collection_job_response(*test_case.task.id(), &response);
+            collection_job_id_from_response(*test_case.task.id(), &response);
         if let Some(collection_job_id) = collection_job_id {
             assert_eq!(created_collection_job_id, collection_job_id);
         } else {
@@ -1022,7 +1030,7 @@ async fn collection_job_post_idempotence_leader_selected() {
         ))
         .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let next_collection_job_id = ids_from_collection_job_response(*test_case.task.id(), &response);
+    let next_collection_job_id = collection_job_id_from_response(*test_case.task.id(), &response);
     assert_ne!(next_collection_job_id, collection_job_id.unwrap());
 
     // There should only be two collection jobs despite three successful POSTs
@@ -1103,8 +1111,8 @@ async fn collection_job_post_idempotence_leader_selected_no_extra_reports() {
     // Create and then fetch the first collection job.
     let response = test_case.post_collection_job(&request_1).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let collection_job_id_1 = ids_from_collection_job_response(*test_case.task.id(), &response);
-    let response = test_case.get_collection_job(&collection_job_id_1).await;
+    let collection_job_id_1 = collection_job_id_from_response(*test_case.task.id(), &response);
+    let response = test_case.get_collection_job(collection_job_id_1).await;
     assert_eq!(response.status(), StatusCode::OK);
 
     let request_2 = CollectionJobReq::new(
@@ -1115,20 +1123,20 @@ async fn collection_job_post_idempotence_leader_selected_no_extra_reports() {
     // Create and then fetch the second collection job. There are now no outstanding batches left.
     let response = test_case.post_collection_job(&request_2).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let collection_job_id_2 = ids_from_collection_job_response(*test_case.task.id(), &response);
-    let response = test_case.get_collection_job(&collection_job_id_2).await;
+    let collection_job_id_2 = collection_job_id_from_response(*test_case.task.id(), &response);
+    let response = test_case.get_collection_job(collection_job_id_2).await;
     assert_eq!(response.status(), StatusCode::OK);
 
     // Re-send the collection job creation requests to confirm they are still idempotent.
     let response = test_case.post_collection_job(&request_1).await;
     assert_eq!(response.status(), StatusCode::OK);
     let collection_job_id_1_again =
-        ids_from_collection_job_response(*test_case.task.id(), &response);
+        collection_job_id_from_response(*test_case.task.id(), &response);
     assert_eq!(collection_job_id_1, collection_job_id_1_again);
     let response = test_case.post_collection_job(&request_2).await;
     assert_eq!(response.status(), StatusCode::OK);
     let collection_job_id_2_again =
-        ids_from_collection_job_response(*test_case.task.id(), &response);
+        collection_job_id_from_response(*test_case.task.id(), &response);
     assert_eq!(collection_job_id_2, collection_job_id_2_again);
 }
 
