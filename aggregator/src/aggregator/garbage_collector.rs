@@ -179,10 +179,9 @@ mod tests {
     use janus_aggregator_core::{
         datastore::{
             models::{
-                AggregateShareJob, AggregateShareJobState, AggregationJobState,
-                BatchAggregation, BatchAggregationState, CollectionJob, CollectionJobState,
-                LeaderStoredReport, ReportAggregation, ReportAggregationState,
-                UnwrittenAggregationJob,
+                AggregateShareJob, AggregateShareJobState, AggregationJobState, BatchAggregation,
+                BatchAggregationState, CollectionJob, CollectionJobState, LeaderStoredReport,
+                ReportAggregation, ReportAggregationState, UnwrittenAggregationJob,
             },
             test_util::ephemeral_datastore,
         },
@@ -250,16 +249,18 @@ mod tests {
                     // Aggregation artifacts.
                     let helper_aggregation_job_id = random();
                     let job_id = tx
-                        .put_aggregation_job(&UnwrittenAggregationJob::new(
-                            *task.id(),
-                            aggregation_param,
-                            (),
-                            Interval::minimal(client_timestamp).unwrap(),
-                            AggregationJobState::Active {
-                                helper_aggregation_job_id,
-                            },
-                            AggregationJobStep::from(0),
-                        ))
+                        .put_aggregation_job(
+                            &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                                *task.id(),
+                                aggregation_param,
+                                (),
+                                Interval::minimal(client_timestamp).unwrap(),
+                                AggregationJobState::Active {
+                                    helper_aggregation_job_id,
+                                },
+                                AggregationJobStep::from(0),
+                            ),
+                        )
                         .await
                         .unwrap();
 
@@ -439,16 +440,18 @@ mod tests {
                     // Aggregation artifacts.
                     let helper_aggregation_job_id = random();
                     let job_id = tx
-                        .put_aggregation_job(&UnwrittenAggregationJob::new(
-                            *task.id(),
-                            aggregation_param,
-                            (),
-                            Interval::minimal(client_timestamp).unwrap(),
-                            AggregationJobState::Active {
-                                helper_aggregation_job_id,
-                            },
-                            AggregationJobStep::from(0),
-                        ))
+                        .put_aggregation_job(
+                            &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                                *task.id(),
+                                aggregation_param,
+                                (),
+                                Interval::minimal(client_timestamp).unwrap(),
+                                AggregationJobState::Active {
+                                    helper_aggregation_job_id,
+                                },
+                                AggregationJobStep::from(0),
+                            ),
+                        )
                         .await
                         .unwrap();
 
@@ -635,16 +638,17 @@ mod tests {
 
                     // Aggregation artifacts.
                     let batch_id = random();
-                    let aggregation_job = UnwrittenAggregationJob::new(
-                        *task.id(),
-                        aggregation_param,
-                        batch_id,
-                        Interval::minimal(client_timestamp).unwrap(),
-                        AggregationJobState::Active {
-                            helper_aggregation_job_id: random(),
-                        },
-                        AggregationJobStep::from(0),
-                    );
+                    let aggregation_job =
+                        UnwrittenAggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
+                            *task.id(),
+                            aggregation_param,
+                            batch_id,
+                            Interval::minimal(client_timestamp).unwrap(),
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id: random(),
+                            },
+                            AggregationJobStep::from(0),
+                        );
                     let job_id = tx.put_aggregation_job(&aggregation_job).await.unwrap();
                     let report_aggregation = report.as_leader_init_report_aggregation(job_id, 0);
                     tx.put_report_aggregation(&report_aggregation)
@@ -836,16 +840,17 @@ mod tests {
 
                     // Aggregation artifacts.
                     let batch_id = random();
-                    let aggregation_job = UnwrittenAggregationJob::new(
-                        *task.id(),
-                        aggregation_param,
-                        batch_id,
-                        Interval::minimal(client_timestamp).unwrap(),
-                        AggregationJobState::Active {
-                            helper_aggregation_job_id: random(),
-                        },
-                        AggregationJobStep::from(0),
-                    );
+                    let aggregation_job =
+                        UnwrittenAggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
+                            *task.id(),
+                            aggregation_param,
+                            batch_id,
+                            Interval::minimal(client_timestamp).unwrap(),
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id: random(),
+                            },
+                            AggregationJobStep::from(0),
+                        );
                     let job_id = tx.put_aggregation_job(&aggregation_job).await.unwrap();
 
                     let report_aggregation = ReportAggregation::<0, dummy::Vdaf>::new(

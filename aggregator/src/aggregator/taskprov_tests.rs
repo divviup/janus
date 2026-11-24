@@ -703,7 +703,7 @@ async fn taskprov_opt_out_task_ended_regression() {
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -1032,16 +1032,18 @@ async fn taskprov_aggregate_continue() {
                 .await?;
 
                 let job_id = tx
-                    .put_aggregation_job(&UnwrittenAggregationJob::new(
-                        *task.id(),
-                        aggregation_param,
-                        batch_id,
-                        Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::Active {
-                            helper_aggregation_job_id,
-                        },
-                        AggregationJobStep::from(0),
-                    ))
+                    .put_aggregation_job(
+                        &UnwrittenAggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
+                            *task.id(),
+                            aggregation_param,
+                            batch_id,
+                            Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id,
+                            },
+                            AggregationJobStep::from(0),
+                        ),
+                    )
                     .await?;
 
                 tx.put_report_aggregation::<0, dummy::Vdaf>(&ReportAggregation::new(
@@ -1326,8 +1328,8 @@ async fn end_to_end() {
         .await
         .unwrap();
 
-    assert_eq!(response.status(), StatusCode::CREATED);
-    let aggregation_job_id = response
+    assert_eq!(response.status(), StatusCode::OK);
+    let (aggregation_job_id, step) = response
         .headers()
         .aggregation_job_id_from_location(test.task_id)
         .unwrap()
@@ -1336,11 +1338,9 @@ async fn end_to_end() {
         response.headers().get("content-type").unwrap(),
         AggregationJobResp::MEDIA_TYPE,
     );
+    assert_eq!(step, AggregationJobStep::from(0));
     let aggregation_job_resp: AggregationJobResp = decode_response_body(&mut response).await;
-    let verify_resps = assert_matches!(
-        aggregation_job_resp,
-        AggregationJobResp { verify_resps } => verify_resps
-    );
+    let verify_resps = aggregation_job_resp.verify_resps;
 
     assert_eq!(verify_resps.len(), 1);
     let verify_resp = &verify_resps[0];
@@ -1397,10 +1397,7 @@ async fn end_to_end() {
         AggregationJobResp::MEDIA_TYPE,
     );
     let aggregation_job_resp: AggregationJobResp = decode_response_body(&mut response).await;
-    let verify_resps = assert_matches!(
-        aggregation_job_resp,
-        AggregationJobResp { verify_resps } => verify_resps
-    );
+    let verify_resps = aggregation_job_resp.verify_resps;
 
     assert_eq!(verify_resps.len(), 1);
     let verify_resp = &verify_resps[0];

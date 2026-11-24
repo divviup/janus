@@ -10,7 +10,7 @@ use janus_aggregator_core::{
         models::{BatchAggregation, BatchAggregationState, ReportAggregationState},
         task_counters::TaskAggregationCounter,
     },
-    task::BatchMode,
+    task::{AggregationMode, BatchMode},
 };
 use janus_core::{
     auth_tokens::AuthenticationToken,
@@ -83,7 +83,7 @@ async fn init_leader() {
 async fn cors() {
     let test_case = AggregationJobInitTestCase::new().await;
     let response = test_case.post_prepared_aggregation_job_init().await;
-    assert!(!response.status().is_success(), "{response:?}");
+    assert!(response.status().is_success(), "{response:?}");
 
     // Check that CORS headers don't bleed over to other routes.
     assert!(
@@ -575,7 +575,7 @@ async fn init_sync() {
 
     // Send request, parse response. Do this twice to prove that the request is idempotent.
     for _ in 0..2 {
-        let aggregation_job_resp = test_case
+        let (_, _, aggregation_job_resp) = test_case
             .post_aggregation_job_init_expecting_success(&request)
             .await;
 
@@ -671,7 +671,7 @@ async fn init_sync() {
             &VerifyStepResult::Reject(ReportError::InvalidMessage),
         );
 
-        let verify_step_9 = &aggregation_job_resp.verify_resps[8];
+        let verify_step_9 = &aggregation_job_resp.verify_resps[9];
         assert_eq!(
             verify_step_9.report_id(),
             verify_init_9.report_share().metadata().id()
@@ -751,7 +751,12 @@ async fn init_sync() {
 
 #[tokio::test]
 async fn init_async() {
-    let test_case = AggregationJobInitTestCase::new().await;
+    let test_case = AggregationJobInitTestCase::builder()
+        .build_task(|task_builder| {
+            task_builder.with_helper_aggregation_mode(AggregationMode::Asynchronous)
+        })
+        .build()
+        .await;
 
     // verify_init_0 is a "happy path" report.
     let (verify_init_0, _) = test_case.verify_init_generator.next(&0);
@@ -767,8 +772,6 @@ async fn init_async() {
             let report_share_1 = verify_init_1.report_share().clone();
 
             Box::pin(async move {
-                tx.put_aggregator_task(&helper_task).await.unwrap();
-
                 // report_share_1 is already in the datastore as it was referenced by an existing
                 // aggregation job.
                 tx.put_scrubbed_report(
@@ -911,6 +914,7 @@ async fn leader_selected_batch_already_collected() {
         .run_unnamed_tx(|tx| {
             let task = test_case.task.clone();
             let timestamp = *verify_init.report_share().metadata().time();
+            let aggregation_param = test_case.aggregation_param.clone();
             Box::pin(async move {
                 let interval = Interval::minimal(timestamp).unwrap();
 
@@ -920,7 +924,7 @@ async fn leader_selected_batch_already_collected() {
                     let batch_aggregation = BatchAggregation::<0, LeaderSelected, dummy::Vdaf>::new(
                         *task.id(),
                         batch_id,
-                        dummy::AggregationParam(0),
+                        aggregation_param,
                         shard,
                         interval,
                         BatchAggregationState::Collected {
@@ -940,7 +944,7 @@ async fn leader_selected_batch_already_collected() {
         .await
         .unwrap();
 
-    let aggregation_job_resp = test_case
+    let (_, _, aggregation_job_resp) = test_case
         .post_aggregation_job_init_expecting_success(&aggregation_job_init_req)
         .await;
 
@@ -1036,7 +1040,7 @@ async fn verify_init_failed() {
         .await;
 
     // Send request, and parse response.
-    let aggregation_job_resp = test_case
+    let (_, _, aggregation_job_resp) = test_case
         .post_prepared_aggregation_job_init_expecting_success()
         .await;
 
@@ -1071,7 +1075,7 @@ async fn verify_step_failed() {
         .await;
 
     // Send request, and parse response.
-    let aggregation_job_resp = test_case
+    let (_, _, aggregation_job_resp) = test_case
         .post_prepared_aggregation_job_init_expecting_success()
         .await;
 
@@ -1192,7 +1196,7 @@ async fn partially_replayed_aggregation_init() {
 
     let mut response =
         post_aggregation_job_init(&test_case.task, &request, &test_case.test.router).await;
-    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(response.status(), StatusCode::OK);
     let aggregate_resp: AggregationJobResp = decode_response_body(&mut response).await;
 
     // Response contains all the reports from the request
@@ -1224,7 +1228,7 @@ async fn partially_replayed_aggregation_init() {
 
     let mut response =
         post_aggregation_job_init(&test_case.task, &request, &test_case.test.router).await;
-    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(response.status(), StatusCode::OK);
     let aggregate_resp: AggregationJobResp = decode_response_body(&mut response).await;
 
     // Response contains all the reports from the request

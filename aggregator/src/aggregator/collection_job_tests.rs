@@ -3,9 +3,9 @@ use axum::body::Body;
 use http::{Request, StatusCode};
 use janus_aggregator_core::{
     datastore::models::{
-        AggregationJobState, BatchAggregation, BatchAggregationState,
-        CollectionJob, CollectionJobState, LeaderStoredReport, ReportAggregation,
-        ReportAggregationState, UnwrittenAggregationJob,
+        AggregationJobState, BatchAggregation, BatchAggregationState, CollectionJob,
+        CollectionJobState, LeaderStoredReport, ReportAggregation, ReportAggregationState,
+        UnwrittenAggregationJob,
     },
     task::{
         AggregationMode, BatchMode,
@@ -188,7 +188,11 @@ impl CollectionJobTestCase {
                     let client_timestamp_interval = Interval::minimal(time).unwrap();
                     let helper_aggregation_job_id = random();
                     let job_id = tx
-                        .put_aggregation_job(&UnwrittenAggregationJob::new(
+                        .put_aggregation_job(&UnwrittenAggregationJob::<
+                            0,
+                            LeaderSelected,
+                            dummy::Vdaf,
+                        >::new(
                             *task.id(),
                             dummy::AggregationParam::default(),
                             batch_id,
@@ -262,16 +266,18 @@ impl CollectionJobTestCase {
                         .await
                         .unwrap();
                     let job_id = tx
-                        .put_aggregation_job(&UnwrittenAggregationJob::new(
-                            *task.id(),
-                            dummy::AggregationParam::default(),
-                            (),
-                            client_timestamp_interval,
-                            AggregationJobState::Finished {
-                                helper_aggregation_job_id,
-                            },
-                            AggregationJobStep::from(1),
-                        ))
+                        .put_aggregation_job(
+                            &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                                *task.id(),
+                                dummy::AggregationParam::default(),
+                                (),
+                                client_timestamp_interval,
+                                AggregationJobState::Finished {
+                                    helper_aggregation_job_id,
+                                },
+                                AggregationJobStep::from(1),
+                            ),
+                        )
                         .await
                         .unwrap();
                     tx.put_report_aggregation(&ReportAggregation::new(

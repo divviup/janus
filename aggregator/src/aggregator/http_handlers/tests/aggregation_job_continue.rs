@@ -189,16 +189,18 @@ async fn aggregate_continue_sync() {
                 .unwrap();
 
                 let aggregation_job_datastore_id = tx
-                    .put_aggregation_job(&UnwrittenAggregationJob::new(
-                        *helper_task.id(),
-                        aggregation_param,
-                        (),
-                        Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::AwaitingRequest {
-                            helper_aggregation_job_id,
-                        },
-                        AggregationJobStep::from(0),
-                    ))
+                    .put_aggregation_job(
+                        &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                            *helper_task.id(),
+                            aggregation_param,
+                            (),
+                            Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
+                            AggregationJobState::AwaitingRequest {
+                                helper_aggregation_job_id,
+                            },
+                            AggregationJobStep::from(0),
+                        ),
+                    )
                     .await
                     .unwrap();
 
@@ -502,16 +504,18 @@ async fn aggregate_continue_async() {
                 .unwrap();
 
                 let aggregation_job_datastore_id = tx
-                    .put_aggregation_job(&UnwrittenAggregationJob::new(
-                        *helper_task.id(),
-                        aggregation_param,
-                        (),
-                        Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::AwaitingRequest {
-                            helper_aggregation_job_id,
-                        },
-                        AggregationJobStep::from(0),
-                    ))
+                    .put_aggregation_job(
+                        &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                            *helper_task.id(),
+                            aggregation_param,
+                            (),
+                            Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
+                            AggregationJobState::AwaitingRequest {
+                                helper_aggregation_job_id,
+                            },
+                            AggregationJobStep::from(0),
+                        ),
+                    )
                     .await
                     .unwrap();
 
@@ -833,16 +837,18 @@ async fn aggregate_continue_accumulate_batch_aggregation() {
                 .unwrap();
 
                 let job_id_0 = tx
-                    .put_aggregation_job(&UnwrittenAggregationJob::new(
-                        *helper_task.id(),
-                        aggregation_param,
-                        (),
-                        Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::Active {
-                            helper_aggregation_job_id: aggregation_job_id_0,
-                        },
-                        AggregationJobStep::from(0),
-                    ))
+                    .put_aggregation_job(
+                        &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                            *helper_task.id(),
+                            aggregation_param,
+                            (),
+                            Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id: aggregation_job_id_0,
+                            },
+                            AggregationJobStep::from(0),
+                        ),
+                    )
                     .await
                     .unwrap();
 
@@ -1148,16 +1154,18 @@ async fn aggregate_continue_accumulate_batch_aggregation() {
                 .unwrap();
 
                 let job_id_1 = tx
-                    .put_aggregation_job(&UnwrittenAggregationJob::new(
-                        *helper_task.id(),
-                        aggregation_param,
-                        (),
-                        Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::Active {
-                            helper_aggregation_job_id: aggregation_job_id_1,
-                        },
-                        AggregationJobStep::from(0),
-                    ))
+                    .put_aggregation_job(
+                        &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                            *helper_task.id(),
+                            aggregation_param,
+                            (),
+                            Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id: aggregation_job_id_1,
+                            },
+                            AggregationJobStep::from(0),
+                        ),
+                    )
                     .await
                     .unwrap();
 
@@ -1377,16 +1385,18 @@ async fn aggregate_continue_leader_sends_non_continue_or_finish_transition() {
                 .unwrap();
 
                 let job_id = tx
-                    .put_aggregation_job(&UnwrittenAggregationJob::new(
-                        *helper_task.id(),
-                        aggregation_param,
-                        (),
-                        Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::Active {
-                            helper_aggregation_job_id,
-                        },
-                        AggregationJobStep::from(0),
-                    ))
+                    .put_aggregation_job(
+                        &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                            *helper_task.id(),
+                            aggregation_param,
+                            (),
+                            Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id,
+                            },
+                            AggregationJobStep::from(0),
+                        ),
+                    )
                     .await
                     .unwrap();
                 tx.put_report_aggregation(&ReportAggregation::<0, dummy::Vdaf>::new(
@@ -1509,16 +1519,18 @@ async fn aggregate_continue_verify_step_fails() {
                 .await
                 .unwrap();
                 let aggregation_job_datastore_id = tx
-                    .put_aggregation_job(&UnwrittenAggregationJob::new(
-                        *helper_task.id(),
-                        aggregation_param,
-                        (),
-                        Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::Active {
-                            helper_aggregation_job_id,
-                        },
-                        AggregationJobStep::from(0),
-                    ))
+                    .put_aggregation_job(
+                        &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                            *helper_task.id(),
+                            aggregation_param,
+                            (),
+                            Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id,
+                            },
+                            AggregationJobStep::from(0),
+                        ),
+                    )
                     .await
                     .unwrap();
                 tx.put_report_aggregation(&ReportAggregation::<0, dummy::Vdaf>::new(
@@ -1695,16 +1707,18 @@ async fn aggregate_continue_unexpected_transition() {
                 .await
                 .unwrap();
                 let job_id = tx
-                    .put_aggregation_job(&UnwrittenAggregationJob::new(
-                        *helper_task.id(),
-                        aggregation_param,
-                        (),
-                        Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::Active {
-                            helper_aggregation_job_id,
-                        },
-                        AggregationJobStep::from(0),
-                    ))
+                    .put_aggregation_job(
+                        &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                            *helper_task.id(),
+                            aggregation_param,
+                            (),
+                            Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id,
+                            },
+                            AggregationJobStep::from(0),
+                        ),
+                    )
                     .await
                     .unwrap();
                 tx.put_report_aggregation(&ReportAggregation::<0, dummy::Vdaf>::new(
@@ -1833,16 +1847,18 @@ async fn aggregate_continue_out_of_order_transition() {
                 .unwrap();
 
                 let job_id = tx
-                    .put_aggregation_job(&UnwrittenAggregationJob::new(
-                        *helper_task.id(),
-                        aggregation_param,
-                        (),
-                        Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::Active {
-                            helper_aggregation_job_id,
-                        },
-                        AggregationJobStep::from(0),
-                    ))
+                    .put_aggregation_job(
+                        &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                            *helper_task.id(),
+                            aggregation_param,
+                            (),
+                            Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id,
+                            },
+                            AggregationJobStep::from(0),
+                        ),
+                    )
                     .await
                     .unwrap();
 
@@ -1956,16 +1972,18 @@ async fn aggregate_continue_for_non_waiting_aggregation() {
                 .await
                 .unwrap();
                 let job_id = tx
-                    .put_aggregation_job(&UnwrittenAggregationJob::new(
-                        *helper_task.id(),
-                        dummy::AggregationParam(0),
-                        (),
-                        Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::Active {
-                            helper_aggregation_job_id,
-                        },
-                        AggregationJobStep::from(0),
-                    ))
+                    .put_aggregation_job(
+                        &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                            *helper_task.id(),
+                            dummy::AggregationParam(0),
+                            (),
+                            Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id,
+                            },
+                            AggregationJobStep::from(0),
+                        ),
+                    )
                     .await
                     .unwrap();
                 tx.put_report_aggregation(&ReportAggregation::<0, dummy::Vdaf>::new(

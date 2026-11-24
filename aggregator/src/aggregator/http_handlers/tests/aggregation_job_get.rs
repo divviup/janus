@@ -12,7 +12,7 @@ use janus_aggregator_core::{
 use janus_core::{auth_tokens::test_util::WithAuthenticationToken, vdaf::VdafInstance};
 use janus_messages::{
     AggregationJobId, AggregationJobResp, AggregationJobStep, Interval, MediaType, Role,
-    VerifyInit, VerifyResp, VerifyStepResult,
+    VerifyInit, VerifyResp, VerifyStepResult, batch_mode::TimeInterval,
 };
 use prio::vdaf::dummy;
 use rand::random;
@@ -145,22 +145,24 @@ impl AggregationJobGetTestCaseBuilder {
                         .unwrap();
 
                     let job_id = tx
-                        .put_aggregation_job(&UnwrittenAggregationJob::new(
-                            task_id,
-                            aggregation_param,
-                            (),
-                            Interval::minimal(*report_metadata.time()).unwrap(),
-                            if active_job {
-                                AggregationJobState::Active {
-                                    helper_aggregation_job_id,
-                                }
-                            } else {
-                                AggregationJobState::AwaitingRequest {
-                                    helper_aggregation_job_id,
-                                }
-                            },
-                            AggregationJobStep::from(0),
-                        ))
+                        .put_aggregation_job(
+                            &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                                task_id,
+                                aggregation_param,
+                                (),
+                                Interval::minimal(*report_metadata.time()).unwrap(),
+                                if active_job {
+                                    AggregationJobState::Active {
+                                        helper_aggregation_job_id,
+                                    }
+                                } else {
+                                    AggregationJobState::AwaitingRequest {
+                                        helper_aggregation_job_id,
+                                    }
+                                },
+                                AggregationJobStep::from(0),
+                            ),
+                        )
                         .await
                         .unwrap();
 
@@ -236,7 +238,7 @@ async fn ready() {
 #[tokio::test]
 async fn unready() {
     let test_case = AggregationJobGetTestCase::builder()
-        .with_active_job(false)
+        .with_active_job(true)
         .build()
         .await;
 

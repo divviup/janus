@@ -62,7 +62,7 @@ use crate::{
         aggregation_job_continue::{AggregateContinueMetrics, compute_helper_aggregate_continue},
         aggregation_job_init::{AggregateInitMetrics, compute_helper_aggregate_init},
         aggregation_job_writer::{
-            AggregationJobWriter, AggregationJobWriterMetrics, HelperAggregationJobCreate,
+            AggregationJobWriter, AggregationJobWriterMetrics, UpdateWrite,
             WritableReportAggregation,
         },
         batch_mode::CollectableBatchMode,
@@ -489,11 +489,10 @@ where
                             aggregate_step_failure_counter
                                 .add(1, &[KeyValue::new("type", UNSORTED_EXTENSION)]);
                             return ra_sender
-                                .send(WritableReportAggregation::new(
-                                    report_aggregation.with_state(ReportAggregationState::Failed {
+                                .send(report_aggregation.with_state(
+                                    ReportAggregationState::Failed {
                                         report_error: ReportError::InvalidMessage,
-                                    }),
-                                    None,
+                                    },
                                 ))
                                 .map_err(|_| ());
                         }
@@ -512,11 +511,10 @@ where
                             aggregate_step_failure_counter
                                 .add(1, &[KeyValue::new("type", DUPLICATE_EXTENSION)]);
                             return ra_sender
-                                .send(WritableReportAggregation::new(
-                                    report_aggregation.with_state(ReportAggregationState::Failed {
+                                .send(report_aggregation.with_state(
+                                    ReportAggregationState::Failed {
                                         report_error: ReportError::InvalidMessage,
-                                    }),
-                                    None,
+                                    },
                                 ))
                                 .map_err(|_| ());
                         }
@@ -533,13 +531,10 @@ where
                                 aggregate_step_failure_counter
                                     .add(1, &[KeyValue::new("type", PUBLIC_SHARE_ENCODE_FAILURE)]);
                                 return ra_sender
-                                    .send(WritableReportAggregation::new(
-                                        report_aggregation.with_state(
-                                            ReportAggregationState::Failed {
-                                                report_error: ReportError::InvalidMessage,
-                                            },
-                                        ),
-                                        None,
+                                    .send(report_aggregation.with_state(
+                                        ReportAggregationState::Failed {
+                                            report_error: ReportError::InvalidMessage,
+                                        },
                                     ))
                                     .map_err(|_| ());
                             }
@@ -593,14 +588,13 @@ where
                                     ),
                                 ))
                                 .map_err(|_| ()),
-                            Err(report_error) => ra_sender
-                                .send(WritableReportAggregation::new(
-                                    report_aggregation.with_state(ReportAggregationState::Failed {
-                                        report_error,
-                                    }),
-                                    None,
-                                ))
-                                .map_err(|_| ()),
+                            Err(report_error) => {
+                                ra_sender
+                                    .send(report_aggregation.with_state(
+                                        ReportAggregationState::Failed { report_error },
+                                    ))
+                                    .map_err(|_| ())
+                            }
                         }
                     })
             }
@@ -678,7 +672,8 @@ where
                 .get(RETRY_AFTER)
                 .map(parse_retry_after)
                 .transpose()?;
-            let helper_aggregation_job_id = http_response
+            // TODO(timg): I think step should always be 0 here?
+            let (helper_aggregation_job_id, step) = http_response
                 .headers()
                 .aggregation_job_id_from_location(*task.id())
                 .map_err(|e| Error::InvalidHelperResponse {
@@ -814,11 +809,8 @@ where
                                         &aggregate_step_failure_counter,
                                     );
                                     return ra_sender
-                                        .send(WritableReportAggregation::new(
-                                            report_aggregation.with_state(
-                                                ReportAggregationState::Failed { report_error },
-                                            ),
-                                            None,
+                                        .send(report_aggregation.with_state(
+                                            ReportAggregationState::Failed { report_error },
                                         ))
                                         .map_err(|_| ());
                                 }
@@ -1034,7 +1026,7 @@ where
         task: AggregatorTask,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         stepped_aggregations: Vec<SteppedAggregation<SEED_SIZE, A>>,
-        report_aggregations_to_write: Vec<WritableReportAggregation<SEED_SIZE, A>>,
+        report_aggregations_to_write: Vec<ReportAggregation<SEED_SIZE, A>>,
         retry_after: Option<&RetryAfter>,
         helper_resp: Option<AggregationJobResp>,
     ) -> Result<(), Error> {
@@ -1081,15 +1073,16 @@ where
         task: AggregatorTask,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         stepped_aggregations: Vec<SteppedAggregation<SEED_SIZE, A>>,
-        mut report_aggregations_to_write: Vec<WritableReportAggregation<SEED_SIZE, A>>,
+        report_aggregations_to_write: Vec<ReportAggregation<SEED_SIZE, A>>,
         retry_after: Option<&RetryAfter>,
     ) -> Result<(), Error> {
         let task_aggregation_counters = TaskAggregationCounter::default();
         // The leader sent either an init or continue request to the helper, and it indicated that
         // it would defer processing. Any non-failed report aggregations are transitioned to a
         // polling state, allowing them to be polled when the aggregation job is next picked up.
-        report_aggregations_to_write.extend(stepped_aggregations.into_iter().map(
-            |stepped_aggregation| {
+        let report_aggregations_to_write: Vec<_> = report_aggregations_to_write
+            .into_iter()
+            .chain(stepped_aggregations.into_iter().map(|stepped_aggregation| {
                 let polling_state = match (
                     stepped_aggregation.report_aggregation.state(),
                     stepped_aggregation.leader_state_or_output_share,
@@ -1111,19 +1104,16 @@ where
                     // Other state transitions are impossible
                     s => panic!("cannot transition to polling state from state {s:?}"),
                 };
-                WritableReportAggregation::new(
-                    stepped_aggregation
-                        .report_aggregation
-                        .with_state(polling_state),
-                    // Even if we have recovered an output share (i.e.,
-                    // `stepped_aggregation.leader_state` is Finished), we don't include it here: we
-                    // aren't done with aggregation until we receive a  response from the Helper, so
-                    // it would be incorrect to  merge the results into the batch aggregations at
-                    // this point.
-                    None,
-                )
-            },
-        ));
+                stepped_aggregation
+                    .report_aggregation
+                    .with_state(polling_state)
+            }))
+            // Even if we have recovered an output share (i.e., `stepped_aggregation.leader_state`
+            // is Finished), we don't include it here: we aren't done with aggregation until we
+            // receive a response from the Helper, so it would be incorrect to merge the results
+            // into the batch aggregations at this point.
+            .map(|ra| WritableReportAggregation::new::<SEED_SIZE, A>(ra, None))
+            .collect();
 
         // Write everything back to storage.
         let metrics = AggregationJobWriterMetrics {
@@ -1152,7 +1142,7 @@ where
 
                 Box::pin(async move {
                     try_join!(
-                        AggregationJobWriter::put_and_write(
+                        AggregationJobWriter::<SEED_SIZE, B, A, UpdateWrite>::put_and_write(
                             task_id,
                             batch_aggregation_shard_count,
                             &vdaf,
@@ -1191,13 +1181,22 @@ where
         task: AggregatorTask,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         stepped_aggregations: Vec<SteppedAggregation<SEED_SIZE, A>>,
-        mut report_aggregations_to_write: Vec<WritableReportAggregation<SEED_SIZE, A>>,
+        report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
         verify_resps: Vec<VerifyResp>,
     ) -> Result<(), Error> {
         // Handle response, computing the new report aggregations to be stored.
         let task_aggregation_counters = TaskAggregationCounter::default();
         let expected_report_aggregation_count =
-            report_aggregations_to_write.len() + stepped_aggregations.len();
+            report_aggregations.len() + stepped_aggregations.len();
+
+        // None of these report shares finished, and thus they have no output shares.
+        let mut report_aggregations_to_write = report_aggregations
+            .into_iter()
+            .map(|report_aggregation| {
+                WritableReportAggregation::new::<SEED_SIZE, A>(report_aggregation, None)
+            })
+            .collect();
+
         if stepped_aggregations.len() != verify_resps.len() {
             return Err(Error::Internal(
                 "missing, duplicate, out-of-order, or unexpected verify steps in response".into(),
@@ -1373,7 +1372,7 @@ where
                         };
 
                         ra_sender
-                            .send(WritableReportAggregation::new(
+                            .send(WritableReportAggregation::new::<SEED_SIZE, A>(
                                 stepped_aggregation.report_aggregation.with_state(new_state),
                                 output_share,
                             ))
@@ -1427,7 +1426,7 @@ where
 
                 Box::pin(async move {
                     try_join!(
-                        AggregationJobWriter::<SEED_SIZE, B, A, AggregationJobUpdate>::put_and_write(
+                        AggregationJobWriter::<SEED_SIZE, B, A, UpdateWrite>::put_and_write(
                             task_id,
                             batch_aggregation_shard_count,
                             &vdaf,
@@ -1605,7 +1604,7 @@ where
 
                 Box::pin(async move {
                     try_join!(
-                        AggregationJobWriter::<SEED_SIZE, B, A, HelperAggregationJobCreate>::put_and_write(
+                        AggregationJobWriter::<SEED_SIZE, B, A, UpdateWrite>::put_and_write(
                             task_id,
                             batch_aggregation_shard_count,
                             &vdaf,
@@ -1692,7 +1691,7 @@ where
 
                 Box::pin(async move {
                     try_join!(
-                        AggregationJobWriter::<SEED_SIZE, B, A, AggregationJobUpdate>::put_and_write(
+                        AggregationJobWriter::<SEED_SIZE, B, A, UpdateWrite>::put_and_write(
                             task_id,
                             batch_aggregation_shard_count,
                             &vdaf,
@@ -1806,7 +1805,7 @@ where
                         )
                         .await?
                         .into_iter()
-                        .map(|ra| WritableReportAggregation::new(ra, None))
+                        .map(|ra| WritableReportAggregation::new::<SEED_SIZE, A>(ra, None))
                         .collect();
 
                     let aggregation_job_uri = aggregation_job
@@ -1815,7 +1814,7 @@ where
                     let aggregator_auth_token = task.aggregator_auth_token().cloned();
 
                     try_join!(
-                        AggregationJobWriter::<SEED_SIZE, B, A, AggregationJobUpdate>::put_and_write(
+                        AggregationJobWriter::<SEED_SIZE, B, A, UpdateWrite>::put_and_write(
                             *task.id(),
                             batch_aggregation_shard_count,
                             &vdaf,
@@ -1847,8 +1846,8 @@ where
                 aggregation_job_uri?,
                 AGGREGATION_JOB_ROUTE,
                 None,
-                // The only way a task wouldn't have an aggregator auth token in it is in the taskprov
-                // case, and Janus never acts as the leader with taskprov enabled.
+                // The only way a task wouldn't have an aggregator auth token in it is in the
+                // taskprov case, and Janus never acts as the leader with taskprov enabled.
                 &aggregator_auth_token.ok_or_else(|| {
                     Error::InvalidConfiguration("task has no aggregator auth token")
                 })?,

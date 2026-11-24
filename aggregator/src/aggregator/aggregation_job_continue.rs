@@ -61,7 +61,7 @@ pub async fn compute_helper_aggregate_continue<const SEED_SIZE: usize, A>(
     task_id: TaskId,
     aggregation_parameter: &A::AggregationParam,
     report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
-) -> Vec<WritableReportAggregation<SEED_SIZE, A>>
+) -> Vec<WritableReportAggregation<A::OutputShare, ReportAggregation<SEED_SIZE, A>>>
 where
     A: AsyncAggregator<SEED_SIZE>,
 {
@@ -167,7 +167,7 @@ where
 
                     let report_id = *report_aggregation.report_id();
                     sender
-                        .send(WritableReportAggregation::new(
+                        .send(WritableReportAggregation::new::<SEED_SIZE, A>(
                             report_aggregation
                                 .with_state(report_aggregation_state)
                                 .with_last_verify_resp(Some(VerifyResp::new(
@@ -470,20 +470,22 @@ mod tests {
                     .unwrap();
 
                     let aggregation_job_datastore_id = tx
-                        .put_aggregation_job(&UnwrittenAggregationJob::new(
-                            *helper_task.id(),
-                            aggregation_parameter,
-                            (),
-                            Interval::new(
-                                *verify_init.report_share().metadata().time(),
-                                janus_messages::Duration::ONE,
-                            )
-                            .unwrap(),
-                            AggregationJobState::Active {
-                                helper_aggregation_job_id,
-                            },
-                            AggregationJobStep::from(0),
-                        ))
+                        .put_aggregation_job(
+                            &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                                *helper_task.id(),
+                                aggregation_parameter,
+                                (),
+                                Interval::new(
+                                    *verify_init.report_share().metadata().time(),
+                                    janus_messages::Duration::ONE,
+                                )
+                                .unwrap(),
+                                AggregationJobState::Active {
+                                    helper_aggregation_job_id,
+                                },
+                                AggregationJobStep::from(0),
+                            ),
+                        )
                         .await
                         .unwrap();
 

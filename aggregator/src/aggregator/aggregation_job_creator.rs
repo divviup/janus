@@ -30,7 +30,7 @@ use janus_core::{
         new_prio3_sum_vec_field64_multiproof_hmacsha256_aes128,
     },
 };
-use janus_messages::{AggregationJobStep, Interval, Role, TaskId};
+use janus_messages::{AggregationJobStep, Interval, Role, TaskId, batch_mode::TimeInterval};
 use opentelemetry::{
     KeyValue,
     metrics::{Histogram, Meter},
@@ -47,7 +47,9 @@ use tracing::{debug, error, info};
 
 use crate::{
     aggregator::{
-        aggregation_job_writer::{AggregationJobWriter, TimeIntervalAggregationJobWriter},
+        aggregation_job_writer::{
+            AggregationJobWriter, LeaderInitialWrite, WritableReportAggregation,
+        },
         batch_creator::BatchCreator,
     },
     binary_utils::Stopper,
@@ -529,7 +531,12 @@ impl AggregationJobCreator {
                     // minimal number of batches by generating as many aggregation jobs in the
                     // allowed size range as possible for each batch before considering using
                     // reports from the next batch.
-                    let mut aggregation_job_writer = TimeIntervalAggregationJobWriter::new(
+                    let mut aggregation_job_writer = AggregationJobWriter::<
+                        SEED_SIZE,
+                        TimeInterval,
+                        A,
+                        LeaderInitialWrite,
+                    >::new(
                         task_id,
                         batch_aggregation_shard_count,
                         None,
@@ -634,12 +641,15 @@ impl AggregationJobCreator {
                                 .iter()
                                 .enumerate()
                                 .map(|(ord, report)| {
-                                    Ok(ReportAggregationMetadata::new(
-                                        task_id,
-                                        *report.report_id(),
-                                        *report.client_timestamp(),
-                                        ord.try_into()?,
-                                        ReportAggregationMetadataState::Init,
+                                    Ok(WritableReportAggregation::new::<SEED_SIZE, A>(
+                                        ReportAggregationMetadata::new(
+                                            task_id,
+                                            *report.report_id(),
+                                            *report.client_timestamp(),
+                                            ord.try_into()?,
+                                            ReportAggregationMetadataState::Init,
+                                        ),
+                                        None,
                                     ))
                                 })
                                 .collect::<Result<Vec<_>, datastore::Error>>()?;
@@ -713,7 +723,12 @@ impl AggregationJobCreator {
                     let mut writers_are_empty = false;
                     // Generate aggregation jobs and report aggregations.
                     for (aggregation_param, report_ids_and_times) in result_map {
-                        let mut aggregation_job_writer = TimeIntervalAggregationJobWriter::new(
+                        let mut aggregation_job_writer = AggregationJobWriter::<
+                            SEED_SIZE,
+                            TimeInterval,
+                            A,
+                            LeaderInitialWrite,
+                        >::new(
                             task_id,
                             batch_aggregation_shard_count,
                             None,
@@ -751,12 +766,15 @@ impl AggregationJobCreator {
                                 .iter()
                                 .enumerate()
                                 .map(|(ord, report)| {
-                                    Ok(ReportAggregationMetadata::new(
-                                        task_id,
-                                        *report.report_id(),
-                                        *report.client_timestamp(),
-                                        ord.try_into()?,
-                                        ReportAggregationMetadataState::Init,
+                                    Ok(WritableReportAggregation::new::<SEED_SIZE, A>(
+                                        ReportAggregationMetadata::new(
+                                            task_id,
+                                            *report.report_id(),
+                                            *report.client_timestamp(),
+                                            ord.try_into()?,
+                                            ReportAggregationMetadataState::Init,
+                                        ),
+                                        None,
                                     ))
                                 })
                                 .collect::<Result<_, datastore::Error>>()?;

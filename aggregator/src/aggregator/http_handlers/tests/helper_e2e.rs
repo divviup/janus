@@ -95,7 +95,7 @@ async fn helper_aggregation_report_share_replay() {
     // Make aggregation job initialization requests, and check the verify step results.
     let mut response =
         post_aggregation_job_init(&test_case.task, &agg_init_req_1, &test_case.test.router).await;
-    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(response.status(), StatusCode::OK);
     let agg_init_resp_1 =
         AggregationJobResp::get_decoded(take_response_body(&mut response).await.as_ref()).unwrap();
     let verify_resps_1 = assert_matches!(
@@ -113,7 +113,7 @@ async fn helper_aggregation_report_share_replay() {
 
     let mut response =
         post_aggregation_job_init(&test_case.task, &agg_init_req_2, &test_case.test.router).await;
-    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(response.status(), StatusCode::OK);
     let agg_init_resp_2 =
         AggregationJobResp::get_decoded(take_response_body(&mut response).await.as_ref()).unwrap();
     let verify_resps_2 = assert_matches!(

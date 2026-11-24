@@ -28,7 +28,9 @@ use rand::random;
 use tokio::try_join;
 use tracing::debug;
 
-use crate::aggregator::aggregation_job_writer::{AggregationJobWriter, LeaderAggregationJobCreate};
+use crate::aggregator::aggregation_job_writer::{
+    AggregationJobWriter, LeaderInitialWrite, WritableReportAggregation,
+};
 
 /// This data structure loads existing outstanding batches, incrementally assigns new reports to
 /// outstanding batches and aggregation jobs, and provides unused reports at the end.
@@ -40,8 +42,7 @@ where
     A: AsyncAggregator<SEED_SIZE>,
 {
     properties: Properties,
-    aggregation_job_writer:
-        AggregationJobWriter<SEED_SIZE, LeaderSelected, A, LeaderAggregationJobCreate>,
+    aggregation_job_writer: AggregationJobWriter<SEED_SIZE, LeaderSelected, A, LeaderInitialWrite>,
     buckets: HashMap<Option<Time>, Bucket>,
     new_batches: Vec<(BatchId, Option<Time>)>,
     newly_filled_batches: HashSet<BatchId>,
@@ -75,7 +76,7 @@ where
             SEED_SIZE,
             LeaderSelected,
             A,
-            LeaderAggregationJobCreate,
+            LeaderInitialWrite,
         >,
         aggregation_job_size_histogram: Histogram<u64>,
     ) -> Self {
@@ -173,7 +174,7 @@ where
             SEED_SIZE,
             LeaderSelected,
             A,
-            LeaderAggregationJobCreate,
+            LeaderInitialWrite,
         >,
         report_ids_to_scrub: &mut HashSet<ReportId>,
         new_batches: &mut Vec<(BatchId, Option<Time>)>,
@@ -318,7 +319,7 @@ where
             SEED_SIZE,
             LeaderSelected,
             A,
-            LeaderAggregationJobCreate,
+            LeaderInitialWrite,
         >,
         report_ids_to_scrub: &mut HashSet<ReportId>,
         aggregation_job_size_histogram: &Histogram<u64>,
@@ -332,20 +333,27 @@ where
         let report_aggregations: Vec<_> = (0u64..)
             .zip(unaggregated_reports.drain(..aggregation_job_size))
             .map(|(ord, report)| {
-                ReportAggregationMetadata::new(
-                    task_id,
-                    *report.report_id(),
-                    *report.client_timestamp(),
-                    ord,
-                    ReportAggregationMetadataState::Init,
+                WritableReportAggregation::new::<SEED_SIZE, A>(
+                    ReportAggregationMetadata::new(
+                        task_id,
+                        *report.report_id(),
+                        *report.client_timestamp(),
+                        ord,
+                        ReportAggregationMetadataState::Init,
+                    ),
+                    None,
                 )
             })
             .collect();
-        report_ids_to_scrub.extend(report_aggregations.iter().map(|ra| *ra.report_id()));
+        report_ids_to_scrub.extend(
+            report_aggregations
+                .iter()
+                .map(|ra| *ra.report_aggregation().report_id()),
+        );
 
         let client_timestamp_interval = report_aggregations
             .iter()
-            .map(ReportAggregationMetadata::time)
+            .map(|ra| ra.report_aggregation().time())
             .fold(Interval::EMPTY, |interval, timestamp| {
                 interval.merged_with(timestamp).unwrap()
             });

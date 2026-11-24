@@ -30,9 +30,9 @@ use janus_aggregator_core::{
     datastore::{
         self, Datastore, Error as DatastoreError,
         models::{
-            AggregateShareJob, AggregateShareJobState, AggregationJob, AggregationJobDatastoreId,
-            AggregationJobState, CollectionJob, CollectionJobState, LeaderStoredReport,
-            ReportAggregation, ReportAggregationState, UnwrittenAggregationJob,
+            AggregateShareJob, AggregateShareJobState, AggregationJobState, CollectionJob,
+            CollectionJobState, LeaderStoredReport, ReportAggregation, ReportAggregationState,
+            UnwrittenAggregationJob, UnwrittenReportAggregation,
         },
         task_counters::TaskAggregationCounter,
     },
@@ -85,19 +85,29 @@ use url::Url;
 pub use crate::aggregator::error::Error;
 use crate::{
     aggregator::{
-        aggregate_share::{AggregateShareComputer, BatchAggregationsIterator}, aggregation_job_init::compute_helper_aggregate_init, aggregation_job_writer::{
-            AggregationJobUpdate, AggregationJobWriter, AggregationJobWriterMetrics, HelperAggregationJobCreate, ReportAggregationUpdate as _, WritableReportAggregation,
-        }, batch_mode::{CollectableBatchMode, UploadableBatchMode}, error::{
+        aggregate_share::{AggregateShareComputer, BatchAggregationsIterator},
+        aggregation_job_init::compute_helper_aggregate_init,
+        aggregation_job_writer::{
+            AggregationJobWriter, AggregationJobWriterMetrics, HelperInitialWrite,
+            ReportAggregationUpdate, UpdateWrite, WritableReportAggregation,
+        },
+        batch_mode::{CollectableBatchMode, UploadableBatchMode},
+        error::{
             BatchMismatch, OptOutReason, ReportRejection, ReportRejectionReason, UploadError,
             handle_ping_pong_error,
-        }, report_writer::{ReportWriteBatcher, WritableReport}, upload_decode_failure_types::{
+        },
+        report_writer::{ReportWriteBatcher, WritableReport},
+        upload_decode_failure_types::{
             DUPLICATE_EXTENSION, INPUT_SHARE_DECODE_FAILURE, PUBLIC_SHARE_DECODE_FAILURE,
             UNRECOGNIZED_EXTENSION, UNSORTED_EXTENSION,
         },
-    }, cache::{
+    },
+    cache::{
         HpkeKeypairCache, PeerAggregatorCache, TASK_AGGREGATOR_CACHE_DEFAULT_CAPACITY,
         TASK_AGGREGATOR_CACHE_DEFAULT_TTL, TaskAggregatorCache,
-    }, config::TaskprovConfig, metrics::{
+    },
+    config::TaskprovConfig,
+    metrics::{
         aggregate_step_failure_counter, aggregated_report_share_dimension_histogram,
         early_report_clock_skew_histogram, keypair_use_counter, past_report_clock_skew_histogram,
         report_aggregation_success_counter,
@@ -2196,9 +2206,8 @@ impl VdafOps {
             .iter()
             .enumerate()
             .map(|(ord, verify_init)| {
-                Ok(ReportAggregation::<SEED_SIZE, A>::new(
+                Ok(UnwrittenReportAggregation::<SEED_SIZE, A>::new(
                     *task.id(),
-                    AggregationJobDatastoreId::from(0),
                     *verify_init.report_share().metadata().id(),
                     *verify_init.report_share().metadata().time(),
                     u64::try_from(ord)?,
@@ -2241,7 +2250,7 @@ impl VdafOps {
                 },
                 report_aggregations
                     .into_iter()
-                    .map(|ra| WritableReportAggregation::new(ra, None))
+                    .map(|ra| WritableReportAggregation::new::<SEED_SIZE, A>(ra, None))
                     .collect(),
             ),
         };
@@ -2298,7 +2307,9 @@ impl VdafOps {
         task_counter_shard_count: u64,
         aggregation_job_id: AggregationJobId,
         aggregation_job: UnwrittenAggregationJob<SEED_SIZE, B, A>,
-        report_aggregations: Vec<WritableReportAggregation<SEED_SIZE, A>>,
+        report_aggregations: Vec<
+            WritableReportAggregation<A::OutputShare, UnwrittenReportAggregation<SEED_SIZE, A>>,
+        >,
     ) -> Result<Vec<VerifyResp>, Error>
     where
         B: AccumulableBatchMode,
@@ -2312,7 +2323,7 @@ impl VdafOps {
                 let aggregation_job_writer_metrics =
                     metrics.for_aggregation_job_writer(task.vdaf().clone());
                 let aggregation_job = aggregation_job.clone();
-                let report_aggregations = report_aggregations.clone();
+                let mut report_aggregations = report_aggregations.clone();
                 let task_aggregation_counters = task_aggregation_counters.clone();
 
                 Box::pin(async move {
@@ -2330,7 +2341,8 @@ impl VdafOps {
                             ));
                         }
 
-                        // This is a repeated request. Send the verification responses we computed last time.
+                        // This is a repeated request. Send the verification responses we computed
+                        // last time.
                         return Ok(tx
                             .get_report_aggregations_for_aggregation_job(
                                 &vdaf,
@@ -2345,39 +2357,41 @@ impl VdafOps {
                     }
 
                     // Write report shares, and ensure this isn't a repeated report aggregation.
-                    let report_aggregations =
-                        try_join_all(report_aggregations.into_iter().map(|ra| async move {
-                            // TODO(timg): lower this into AggregationJobWriter
-                            let ra = match tx
-                                .put_scrubbed_report(
-                                    &task_id,
-                                    ra.report_aggregation().report_id(),
-                                    ra.report_aggregation().time(),
-                                )
-                                .await
-                            {
-                                Ok(()) => ra,
-                                Err(datastore::Error::MutationTargetAlreadyExists) => {
-                                    ra.with_failure(ReportError::ReportReplayed)
-                                }
-                                Err(err) => return Err(err),
-                            };
-                            Ok(ra)
-                        }))
-                        .await?;
+                    try_join_all(report_aggregations.iter_mut().map(|ra| async move {
+                        match tx
+                            .put_scrubbed_report(
+                                &task_id,
+                                ra.report_aggregation().report_id(),
+                                ra.report_aggregation().time(),
+                            )
+                            .await
+                        {
+                            Ok(()) => (),
+                            Err(datastore::Error::MutationTargetAlreadyExists) => {
+                                ra.report_aggregation_mut()
+                                    .set_failure(ReportError::ReportReplayed);
+                            }
+                            Err(err) => return Err(err),
+                        };
+
+                        Ok(())
+                    }))
+                    .await?;
 
                     // Write aggregation job, report aggregations, and batch aggregations.
-                    Ok(AggregationJobWriter::<SEED_SIZE, B, A,HelperAggregationJobCreate>::put_and_write(
-                        task_id,
-                        batch_aggregation_shard_count,
-                        &vdaf,
-                        tx,
-                        aggregation_job,
-                        report_aggregations,
-                        Some(aggregation_job_writer_metrics),
-                        task_aggregation_counters,
+                    Ok(
+                        AggregationJobWriter::<SEED_SIZE, B, A, HelperInitialWrite>::put_and_write(
+                            task_id,
+                            batch_aggregation_shard_count,
+                            &vdaf,
+                            tx,
+                            aggregation_job,
+                            report_aggregations,
+                            Some(aggregation_job_writer_metrics),
+                            task_aggregation_counters,
+                        )
+                        .await?,
                     )
-                    .await?)
                 })
             })
             .await?;
@@ -2542,7 +2556,7 @@ impl VdafOps {
                                     ReportAggregationState::HelperContinue { .. }
                                 ) {
                                     report_aggregations_to_write.push(
-                                        WritableReportAggregation::new(
+                                        WritableReportAggregation::new::<SEED_SIZE, A>(
                                             report_aggregation
                                                 .with_state(ReportAggregationState::Failed {
                                                     report_error: ReportError::ReportDropped,
@@ -2591,7 +2605,10 @@ impl VdafOps {
                             report_aggregation.state(),
                             ReportAggregationState::HelperContinue { .. }
                         ) {
-                            report_aggregations_to_write.push(WritableReportAggregation::new(
+                            report_aggregations_to_write.push(WritableReportAggregation::new::<
+                                SEED_SIZE,
+                                A,
+                            >(
                                 report_aggregation
                                     .with_state(ReportAggregationState::Failed {
                                         report_error: ReportError::ReportDropped,
@@ -2627,9 +2644,9 @@ impl VdafOps {
                                     helper_aggregation_job_id: aggregation_job_id,
                                 });
                             report_aggregations_to_write.extend(
-                                report_aggregations
-                                    .into_iter()
-                                    .map(|ra| WritableReportAggregation::new(ra, None)),
+                                report_aggregations.into_iter().map(|ra| {
+                                    WritableReportAggregation::new::<SEED_SIZE, A>(ra, None)
+                                }),
                             )
                         }
                     }
@@ -2643,7 +2660,7 @@ impl VdafOps {
                     // Write accumulated aggregation values back to the datastore; this will mark
                     // any reports that can't be aggregated because the batch is collected with
                     // error BatchCollected.
-                    AggregationJobWriter::<SEED_SIZE, B, A, AggregationJobUpdate>::put_and_write(
+                    AggregationJobWriter::<SEED_SIZE, B, A, UpdateWrite>::put_and_write(
                         task_id,
                         batch_aggregation_shard_count,
                         &vdaf,

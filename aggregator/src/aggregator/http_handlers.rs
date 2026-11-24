@@ -28,6 +28,7 @@ use janus_core::{
         aggregate_share_location, aggregation_job_location, check_content_type,
         collection_job_location, extract_bearer_token,
     },
+    retries::HeaderMapExt,
     taskprov::TASKPROV_HEADER,
 };
 use janus_messages::{
@@ -39,7 +40,6 @@ use janus_messages::{
 };
 use opentelemetry::metrics::Meter;
 use prio::codec::{CodecError, Encode};
-use querystring::querify;
 use serde::{Deserialize, Serialize};
 use tower::ServiceBuilder;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -869,8 +869,10 @@ async fn aggregation_jobs_get(
     let auth_token = parse_auth_token_from_headers(&path.task_id, &headers)?;
     let taskprov_task_config =
         parse_taskprov_header_from_headers(&aggregator, &path.task_id, &headers)?;
-    let step = parse_step_from_query(query.as_deref())?
-        .ok_or_else(|| Error::BadRequest("missing step query parameter".into()))?;
+    let query = query
+        .ok_or_else(|| Error::BadRequest("aggregation job request path missing query".into()))?;
+    let step = HeaderMap::aggregation_job_step_from_query(&query)
+        .map_err(|e| Error::BadRequest(e.into()))?;
 
     let response = aggregator
         .get_aggregation_job(
@@ -1141,21 +1143,6 @@ fn parse_taskprov_header_from_headers(
     Ok(Some(
         TaskConfiguration::get_decoded(&task_config_encoded).map_err(Error::MessageDecode)?,
     ))
-}
-
-/// Gets the [`AggregationJobStep`] from a raw query string.
-fn parse_step_from_query(query: Option<&str>) -> Result<Option<AggregationJobStep>, Error> {
-    const STEP_KEY: &str = "step";
-    let query = match query {
-        Some(q) => q,
-        None => return Ok(None),
-    };
-    querify(query)
-        .into_iter()
-        .find(|(key, _)| *key == STEP_KEY)
-        .map(|(_, val)| val.parse::<u16>().map(AggregationJobStep::from))
-        .transpose()
-        .map_err(|err| Error::BadRequest(format!("couldn't parse step: {err}").into()))
 }
 
 #[cfg(feature = "test-util")]
