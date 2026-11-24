@@ -1,7 +1,6 @@
 use janus_messages::{
     AggregateShareId, AggregationJobId, AggregationJobStep, CollectionJobId, TaskId,
 };
-
 use url::Url;
 
 /// Extension trait for [`Url`].

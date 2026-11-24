@@ -5,8 +5,14 @@ use std::{error::Error as StdError, str::FromStr, time::Duration};
 use backon::{Backoff, BackoffBuilder, ExponentialBackoff, ExponentialBuilder, Retryable};
 use bytes::Bytes;
 use futures::Future;
-use http::{HeaderMap, HeaderValue};
-use janus_messages::{AggregateShareId, AggregationJobId, CollectionJobId, TaskId};
+use http::{
+    HeaderMap,
+    uri::{InvalidUri, PathAndQuery},
+};
+use janus_messages::{
+    AggregateShareId, AggregationJobId, AggregationJobStep, CollectionJobId, TaskId,
+};
+use querystring::querify;
 use reqwest::StatusCode;
 use tracing::{debug, warn};
 
@@ -141,8 +147,8 @@ impl HttpResponse {
 #[derive(Debug, thiserror::Error)]
 pub enum HeaderMapExtError {
     /// An HTTP location header was malformed.
-    #[error("malformed location header {1:?}: {0}")]
-    MalformedLocationHeader(&'static str, HeaderValue),
+    #[error("malformed location header {1}: {0}")]
+    MalformedLocationHeader(&'static str, String),
     /// Response contains multiple HTTP location headers.
     #[error("multiple location headers in response")]
     MultipleLocationHeaders,
@@ -152,19 +158,35 @@ pub enum HeaderMapExtError {
     /// Unexpected Task ID in the HTTP location header.
     #[error("unexpected task ID {0} in HTTP location header")]
     UnexpectedTaskId(TaskId),
+    /// Invalid URI.
+    #[error("{0}")]
+    InvalidUri(#[from] InvalidUri),
+    /// The query in a path in a location header was malformed.
+    #[error("malformed query {1}: {0}")]
+    MalformedQuery(&'static str, String),
 }
 
 /// Extension trait for [`HeaderMap`].
 pub trait HeaderMapExt {
-    /// Parse aggregation job ID from HTTP "Location" header and check the task ID.
+    /// Parse aggregation job ID and step from HTTP "Location" header and check the task ID.
     ///
     /// Returns `Ok(None)` if the header is absent, or an error if the header is present but
     /// malformed.
     fn aggregation_job_id_from_location(
         &self,
         task_id: TaskId,
-    ) -> Result<Option<AggregationJobId>, HeaderMapExtError> {
-        self.ids_from_job_location(task_id, "aggreation_jobs")
+    ) -> Result<Option<(AggregationJobId, AggregationJobStep)>, HeaderMapExtError> {
+        let location = match self.location_header()? {
+            Some(l) => l,
+            None => return Ok(None),
+        };
+
+        let id = Self::id_from_path(task_id, "aggregation_jobs", location.path())?;
+        let step = Self::aggregation_job_step_from_query(location.query().ok_or_else(|| {
+            HeaderMapExtError::MalformedLocationHeader("missing query", location.to_string())
+        })?)?;
+
+        Ok(Some((id, step)))
     }
 
     /// Parse collection job ID from HTTP "Location" header and check the task ID.
@@ -175,7 +197,7 @@ pub trait HeaderMapExt {
         &self,
         task_id: TaskId,
     ) -> Result<Option<CollectionJobId>, HeaderMapExtError> {
-        self.ids_from_job_location(task_id, "collection_jobs")
+        self.id_from_job_location(task_id, "collection_jobs")
     }
 
     /// Parse aggregate share ID from HTTP "Location" header and check the task ID.
@@ -186,50 +208,23 @@ pub trait HeaderMapExt {
         &self,
         task_id: TaskId,
     ) -> Result<Option<AggregateShareId>, HeaderMapExtError> {
-        self.ids_from_job_location(task_id, "aggregate_shares")
+        self.id_from_job_location(task_id, "aggregate_shares")
     }
 
-    /// Parse job ID from HTTP "Location" header and check the task ID.
-    ///
-    /// Returns `Ok(None)` if the header is absent, or an error if the header is present but
-    /// malformed.
-    fn ids_from_job_location<JobId: FromStr<Err = janus_messages::Error>>(
-        &self,
+    fn location_header(&self) -> Result<Option<PathAndQuery>, HeaderMapExtError>;
+
+    fn id_from_path<JobId: FromStr<Err = janus_messages::Error>>(
         task_id: TaskId,
         middle_path_component: &'static str,
-    ) -> Result<Option<JobId>, HeaderMapExtError>;
-}
-
-impl HeaderMapExt for HeaderMap {
-    fn ids_from_job_location<JobId: FromStr<Err = janus_messages::Error>>(
-        &self,
-        task_id: TaskId,
-        middle_path_component: &'static str,
-    ) -> Result<Option<JobId>, HeaderMapExtError> {
-        let mut location_headers = self.get_all(http::header::LOCATION).iter();
-        let location_header = match location_headers.next() {
-            Some(l) => l,
-            None => return Ok(None),
-        };
-
-        if !location_headers.next().is_none() {
-            return Err(HeaderMapExtError::MultipleLocationHeaders);
-        }
-
-        let location = location_header.to_str().map_err(|_| {
-            HeaderMapExtError::MalformedLocationHeader(
-                "location header contains unprintable characters",
-                location_header.clone(),
-            )
-        })?;
-
-        let mut components = location.rsplit("/");
+        path: &str,
+    ) -> Result<JobId, HeaderMapExtError> {
+        let mut components = path.rsplit("/");
 
         let mut next_component = || {
             components.next().ok_or_else(|| {
                 HeaderMapExtError::MalformedLocationHeader(
                     "insufficient path components in location header",
-                    location_header.clone(),
+                    path.to_string(),
                 )
             })
         };
@@ -240,7 +235,7 @@ impl HeaderMapExt for HeaderMap {
         if !next_component()?.eq(middle_path_component) {
             return Err(HeaderMapExtError::MalformedLocationHeader(
                 "location header missing middle path component",
-                location_header.clone(),
+                path.to_string(),
             ));
         }
 
@@ -253,11 +248,73 @@ impl HeaderMapExt for HeaderMap {
         if !next_component()?.eq("tasks") {
             return Err(HeaderMapExtError::MalformedLocationHeader(
                 "location header missing tasks component",
-                location_header.clone(),
+                path.to_string(),
             ));
         }
 
-        Ok(Some(job_id))
+        Ok(job_id)
+    }
+
+    /// Gets the [`AggregationJobStep`] from a raw query string.
+    fn aggregation_job_step_from_query(
+        query: &str,
+    ) -> Result<AggregationJobStep, HeaderMapExtError> {
+        let mut query_params = querify(query).into_iter().filter(|(key, _)| *key == "step");
+        let (_, val) = query_params.next().ok_or_else(|| {
+            HeaderMapExtError::MalformedQuery("missing step key", query.to_string())
+        })?;
+
+        if query_params.next().is_some() {
+            return Err(HeaderMapExtError::MalformedQuery(
+                "multiple step keys in query params",
+                query.to_string(),
+            ));
+        }
+
+        Ok(AggregationJobStep::from(val.parse::<u16>().map_err(
+            |_| {
+                HeaderMapExtError::MalformedQuery(
+                    "value cannot be parsed as u16",
+                    query.to_string(),
+                )
+            },
+        )?))
+    }
+
+    /// Parse job ID from HTTP "Location" header and check the task ID.
+    ///
+    /// Returns `Ok(None)` if the header is absent, or an error if the header is present but
+    /// malformed.
+    fn id_from_job_location<JobId: FromStr<Err = janus_messages::Error>>(
+        &self,
+        task_id: TaskId,
+        middle_path_component: &'static str,
+    ) -> Result<Option<JobId>, HeaderMapExtError>;
+}
+
+impl HeaderMapExt for HeaderMap {
+    fn location_header(&self) -> Result<Option<PathAndQuery>, HeaderMapExtError> {
+        let mut location_headers = self.get_all(http::header::LOCATION).iter();
+        let location_header = match location_headers.next() {
+            Some(l) => l,
+            None => return Ok(None),
+        };
+
+        if location_headers.next().is_some() {
+            return Err(HeaderMapExtError::MultipleLocationHeaders);
+        }
+
+        Ok(Some(PathAndQuery::try_from(location_header.as_bytes())?))
+    }
+
+    fn id_from_job_location<JobId: FromStr<Err = janus_messages::Error>>(
+        &self,
+        task_id: TaskId,
+        middle_path_component: &'static str,
+    ) -> Result<Option<JobId>, HeaderMapExtError> {
+        self.location_header()?
+            .map(|h| Self::id_from_path(task_id, middle_path_component, h.path()))
+            .transpose()
     }
 }
 
@@ -477,7 +534,7 @@ mod tests {
     use backon::BackoffBuilder;
     use http::{HeaderMap, HeaderName, HeaderValue};
     use http_api_problem::PROBLEM_JSON_MEDIA_TYPE;
-    use janus_messages::{CollectionJobId, TaskId};
+    use janus_messages::{AggregationJobId, AggregationJobStep, CollectionJobId, TaskId};
     use reqwest::StatusCode;
     use tokio::net::TcpListener;
     use url::Url;
@@ -824,19 +881,18 @@ mod tests {
         assert_eq!(no_deadline.next(), None);
     }
 
+    fn header_map(h: &[(HeaderName, &str)]) -> HeaderMap {
+        HeaderMap::from_iter(
+            h.iter()
+                .map(|(k, v)| (k.clone(), HeaderValue::from_str(v).unwrap())),
+        )
+    }
+
     #[test]
     fn collection_job_ids_from_location_header() {
         const COLLECTION_JOB_PATH: &str = "/tasks/ii_NZYRUHjMI9YCQMmD2ZJNUpLiVz1KHEg-ANpWWnG4/collection_jobs/_Ruk_njErWlidLK2YtFxPA";
         let task_id = TaskId::from_str("ii_NZYRUHjMI9YCQMmD2ZJNUpLiVz1KHEg-ANpWWnG4").unwrap();
         let collection_job_id = CollectionJobId::from_str("_Ruk_njErWlidLK2YtFxPA").unwrap();
-
-        let header_map = |h: &[(HeaderName, &'static str)]| {
-            let map: HeaderMap<HeaderValue> = HeaderMap::from_iter(
-                h.iter()
-                    .map(|(k, v)| (k.clone(), HeaderValue::from_static(v))),
-            );
-            map
-        };
 
         // Valid location header
         assert_eq!(
@@ -852,6 +908,18 @@ mod tests {
             header_map(&[(
                 http::header::LOCATION,
                 "/some/path/prefix/tasks/ii_NZYRUHjMI9YCQMmD2ZJNUpLiVz1KHEg-ANpWWnG4/collection_jobs/_Ruk_njErWlidLK2YtFxPA",
+            )])
+            .collection_job_id_from_location(task_id)
+            .unwrap()
+            .unwrap(),
+            collection_job_id,
+        );
+
+        // Valid location header with query parameter
+        assert_eq!(
+            header_map(&[(
+                http::header::LOCATION,
+                "/tasks/ii_NZYRUHjMI9YCQMmD2ZJNUpLiVz1KHEg-ANpWWnG4/collection_jobs/_Ruk_njErWlidLK2YtFxPA?query=param&key=value",
             )])
             .collection_job_id_from_location(task_id)
             .unwrap()
@@ -941,6 +1009,68 @@ mod tests {
             .collection_job_id_from_location(task_id)
             .unwrap_err(),
             HeaderMapExtError::MalformedLocationHeader(..)
+        );
+    }
+
+    #[test]
+    fn aggregation_job_ids_from_location_header() {
+        const AGGREGATION_JOB_PATH: &str = "/tasks/ii_NZYRUHjMI9YCQMmD2ZJNUpLiVz1KHEg-ANpWWnG4/aggregation_jobs/_Ruk_njErWlidLK2YtFxPA";
+        let task_id = TaskId::from_str("ii_NZYRUHjMI9YCQMmD2ZJNUpLiVz1KHEg-ANpWWnG4").unwrap();
+        let aggregation_job_id = AggregationJobId::from_str("_Ruk_njErWlidLK2YtFxPA").unwrap();
+        let aggregation_job_step = AggregationJobStep::from(1);
+
+        // Valid location header
+        assert_eq!(
+            header_map(&[(
+                http::header::LOCATION,
+                &format!("{AGGREGATION_JOB_PATH}?step=1")
+            )])
+            .aggregation_job_id_from_location(task_id)
+            .unwrap()
+            .unwrap(),
+            (aggregation_job_id, aggregation_job_step),
+        );
+
+        // Valid location header with extra query params to ignore
+        assert_eq!(
+            header_map(&[(
+                http::header::LOCATION,
+                &format!("{AGGREGATION_JOB_PATH}?key=value&step=1&other_key=value")
+            )])
+            .aggregation_job_id_from_location(task_id)
+            .unwrap()
+            .unwrap(),
+            (aggregation_job_id, aggregation_job_step),
+        );
+
+        // No query
+        assert_matches!(
+            header_map(&[(http::header::LOCATION, AGGREGATION_JOB_PATH)])
+                .aggregation_job_id_from_location(task_id)
+                .unwrap_err(),
+            HeaderMapExtError::MalformedLocationHeader(..)
+        );
+
+        // Query missing the step key
+        assert_matches!(
+            header_map(&[(
+                http::header::LOCATION,
+                &format!("{AGGREGATION_JOB_PATH}?key=value&other_key=value")
+            )])
+            .aggregation_job_id_from_location(task_id)
+            .unwrap_err(),
+            HeaderMapExtError::MalformedQuery(..)
+        );
+
+        // Query with multiple step keys
+        assert_matches!(
+            header_map(&[(
+                http::header::LOCATION,
+                &format!("{AGGREGATION_JOB_PATH}?step=1&step=2")
+            )])
+            .aggregation_job_id_from_location(task_id)
+            .unwrap_err(),
+            HeaderMapExtError::MalformedQuery(..)
         );
     }
 }

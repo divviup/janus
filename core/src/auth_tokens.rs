@@ -468,8 +468,9 @@ pub mod test_util {
 
 #[cfg(test)]
 mod tests {
-    use rand::random;
     use std::str::FromStr as _;
+
+    use rand::random;
 
     use crate::auth_tokens::{AuthenticationToken, AuthenticationTokenHash};
 

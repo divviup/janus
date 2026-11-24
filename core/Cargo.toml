@@ -54,6 +54,7 @@ kube = { workspace = true, optional = true, features = ["rustls-tls"] }
 mime.workspace = true
 mockito = { workspace = true, optional = true }
 prio = { workspace = true, default-features = true }
+querystring = { workspace = true }
 quickcheck = { workspace = true, optional = true }
 rand.workspace = true
 regex = { workspace = true }
