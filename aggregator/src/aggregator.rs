@@ -2328,6 +2328,7 @@ impl VdafOps {
 
                 Box::pin(async move {
                     // Check if we have already created this aggregation job.
+                    println!("check for existing job {aggregation_job_id:?}");
                     if let Some(existing_aggregation_job) = tx
                         .get_aggregation_job_by_dap_id::<SEED_SIZE, B, A>(
                             &task_id,

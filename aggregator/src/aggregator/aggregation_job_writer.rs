@@ -798,7 +798,10 @@ where
         >],
     ) -> Result<(), Error> {
         let job_id = tx.put_aggregation_job(aggregation_job).await?;
-
+        println!(
+            "inserting helper aggregation job {:?}",
+            aggregation_job.dap_id()
+        );
         try_join_all(report_aggregations.into_iter().map(|ra| async {
             let ra = ra
                 .report_aggregation

@@ -949,14 +949,15 @@ mod tests {
     use axum::body::Body;
     use http::{Request, StatusCode, header};
     use janus_core::{
-        auth_tokens::{AuthenticationToken, DAP_AUTH_HEADER},
+        auth_tokens::{AuthenticationToken, DAP_AUTH_HEADER, test_util::WithAuthenticationToken},
         time::{Clock, DateTimeExt, MockClock, TimeExt as _},
         vdaf::VdafInstance,
     };
     use janus_messages::{
-        AggregationJobExtension, AggregationJobExtensionType, AggregationJobInitializeReq,
-        AggregationJobResp, Duration, Extension, ExtensionType, Interval, MediaType, ReportError,
-        ReportMetadata, TimePrecision, VerifyResp, VerifyStepResult, batch_mode::TimeInterval,
+        AggregationJobContinueReq, AggregationJobExtension, AggregationJobExtensionType,
+        AggregationJobInitializeReq, AggregationJobResp, AggregationJobStep, Duration, Extension,
+        ExtensionType, Interval, MediaType, ReportError, ReportMetadata, TimePrecision, VerifyResp,
+        VerifyStepResult, batch_mode::TimeInterval,
     };
     use prio::{codec::Encode, vdaf::dummy};
     use rand::random;
@@ -964,6 +965,7 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::aggregator::{
+        aggregation_job_continue::test_util::post_aggregation_job_continue_expecting_error,
         aggregation_job_init::test_util::AggregationJobInitTestCase,
         http_handlers::test_util::{decode_response_body, take_problem_details},
     };
@@ -1502,5 +1504,82 @@ mod tests {
                 "detail": "unrecognized aggregation job extension type",
             }),
         );
+    }
+
+    #[tokio::test]
+    async fn deletion() {
+        let test_case = AggregationJobInitTestCase::new().await;
+        let (aggregation_job_id, _, _) = test_case
+            .post_prepared_aggregation_job_init_expecting_success()
+            .await;
+
+        // Delete the aggregation job. This should be idempotent.
+        for _ in 0..2 {
+            let req = Request::delete(
+                test_case
+                    .task
+                    .aggregation_job_uri(aggregation_job_id, None)
+                    .unwrap()
+                    .path(),
+            )
+            .with_authentication_token(test_case.task.aggregator_auth_token())
+            .body(Body::empty())
+            .unwrap();
+            let response = test_case.router().oneshot(req).await.unwrap();
+
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        }
+
+        test_case
+            .datastore()
+            .run_unnamed_tx(|tx| {
+                let task_id = *test_case.task.id();
+                Box::pin(async move {
+                    let aggregation_job = tx
+                        .get_aggregation_job_by_dap_id::<0, TimeInterval, dummy::Vdaf>(
+                            &task_id,
+                            aggregation_job_id,
+                        )
+                        .await
+                        .unwrap()
+                        .unwrap();
+
+                    assert!(aggregation_job.state().deleted());
+
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+
+        // Subsequent attempts to initialize the job should fail.
+        let mut response = test_case.post_prepared_aggregation_job_init().await;
+
+        assert_eq!(
+            take_problem_details(&mut response).await,
+            json!({
+                "status": StatusCode::GONE.as_u16(),
+                "type": "https://docs.divviup.org/references/janus-errors#aggregation-job-deleted",
+                "title": "The aggregation job has been deleted.",
+                "taskid": format!("{}", test_case.task.id()),
+                "aggregation_job_id": format!("{}", aggregation_job_id),
+            })
+        );
+
+        // Subsequent attempts to continue the job should fail. It doesn't matter what the contents
+        // of the continue request are.
+        let continue_req = AggregationJobContinueReq::new(AggregationJobStep::from(1), Vec::new());
+        post_aggregation_job_continue_expecting_error(
+            &test_case.task,
+            aggregation_job_id,
+            &continue_req,
+            &test_case.router(),
+            StatusCode::GONE,
+            "https://docs.divviup.org/references/janus-errors#aggregation-job-deleted",
+            "The aggregation job has been deleted.",
+            None,
+            Some(aggregation_job_id),
+        )
+        .await;
     }
 }
