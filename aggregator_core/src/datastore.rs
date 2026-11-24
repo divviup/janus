@@ -2438,10 +2438,10 @@ ON CONFLICT(task_id, aggregation_job_id, ord) DO UPDATE
         &self,
         report_aggregation: &ReportAggregation<SEED_SIZE, A>,
     ) -> Result<(), Error> {
-        let task_info = match self.task_info_for(report_aggregation.task_id()).await? {
-            Some(task_info) => task_info,
-            None => panic!("Error::MutationTargetNotFound"),
-        };
+        let task_info = self
+            .task_info_for(report_aggregation.task_id())
+            .await?
+            .ok_or(Error::MutationTargetNotFound)?;
         let now = self.clock.now();
 
         let encoded_state_values = report_aggregation.state().encoded_values_from_state()?;
@@ -5111,7 +5111,7 @@ fn check_insert(row_count: u64) -> Result<(), Error> {
 
 fn check_single_row_mutation(row_count: u64) -> Result<(), Error> {
     match row_count {
-        0 => panic!("Err(Error::MutationTargetNotFound)"),
+        0 => Err(Error::MutationTargetNotFound),
         1 => Ok(()),
         _ => panic!(
             "update which should have affected at most one row instead affected {row_count} rows"
