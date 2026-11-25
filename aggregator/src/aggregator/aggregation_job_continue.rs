@@ -379,14 +379,10 @@ mod tests {
         vdaf::VdafInstance,
     };
     use janus_messages::{
-        AggregationJobContinueReq, AggregationJobId, AggregationJobInitializeReq,
-        AggregationJobResp, AggregationJobStep, Interval, Role, VerifyContinue, VerifyResp,
-        VerifyStepResult, batch_mode::TimeInterval,
+        AggregationJobContinueReq, AggregationJobId, AggregationJobResp, AggregationJobStep,
+        Interval, Role, VerifyContinue, VerifyResp, VerifyStepResult, batch_mode::TimeInterval,
     };
-    use prio::{
-        codec::Encode as _,
-        vdaf::{Aggregator, dummy},
-    };
+    use prio::vdaf::{Aggregator, dummy};
     use rand::random;
     use serde_json::json;
     use tower::ServiceExt;
@@ -397,7 +393,7 @@ mod tests {
             post_aggregation_job_continue_expecting_error,
             post_aggregation_job_continue_expecting_status,
         },
-        aggregation_job_init::test_util::{VerifyInitGenerator, post_aggregation_job_init},
+        aggregation_job_init::test_util::VerifyInitGenerator,
         http_handlers::{
             AggregatorHandlerBuilder,
             test_util::{HttpHandlerTest, take_problem_details},
@@ -414,7 +410,6 @@ mod tests {
         verify_init_generator: VerifyInitGenerator<VERIFY_KEY_LENGTH, V>,
         aggregation_job_id: AggregationJobId,
         aggregation_job_datastore_id: AggregationJobDatastoreId,
-        aggregation_parameter: V::AggregationParam,
         first_continue_request: AggregationJobContinueReq,
         first_continue_response: Option<AggregationJobResp>,
         router: Router,
@@ -537,7 +532,6 @@ mod tests {
             verify_init_generator,
             aggregation_job_id: helper_aggregation_job_id,
             aggregation_job_datastore_id,
-            aggregation_parameter,
             first_continue_request,
             first_continue_response: None,
             router,

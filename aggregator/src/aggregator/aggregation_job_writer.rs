@@ -211,7 +211,7 @@ where
         assert_eq!(batch_identifiers.len(), report_aggregations.len());
 
         // Modify our state to record this aggregation job. (starting here, failure is not allowed)
-        let datastore_id = self.aggregation_job_datastore_id_counter.successor();
+        let datastore_id = self.aggregation_job_datastore_id_counter.increment();
 
         for (idx, batch_identifier) in batch_identifiers.into_iter().enumerate() {
             self.by_batch_identifier_index
@@ -583,16 +583,12 @@ where
                 continue;
             }
 
-            let helper_aggregation_job_id = *aggregation_job
-                .dap_id()
-                .expect("job transitioning to finished must have aggregation job ID assigned");
-
             if report_aggregations
                 .iter()
                 .all(|ra| ra.report_aggregation().is_terminal())
             {
                 aggregation_job.set_state(AggregationJobState::Finished {
-                    helper_aggregation_job_id,
+                    helper_aggregation_job_id: aggregation_job.dap_id().copied(),
                 });
             }
         }
@@ -798,10 +794,7 @@ where
         >],
     ) -> Result<(), Error> {
         let job_id = tx.put_aggregation_job(aggregation_job).await?;
-        println!(
-            "inserting helper aggregation job {:?}",
-            aggregation_job.dap_id()
-        );
+
         try_join_all(report_aggregations.into_iter().map(|ra| async {
             let ra = ra
                 .report_aggregation

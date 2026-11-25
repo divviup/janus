@@ -186,7 +186,6 @@ impl CollectionJobTestCase {
                 let task = self.task.clone();
                 Box::pin(async move {
                     let client_timestamp_interval = Interval::minimal(time).unwrap();
-                    let helper_aggregation_job_id = random();
                     let job_id = tx
                         .put_aggregation_job(&UnwrittenAggregationJob::<
                             0,
@@ -198,7 +197,7 @@ impl CollectionJobTestCase {
                             batch_id,
                             client_timestamp_interval,
                             AggregationJobState::Finished {
-                                helper_aggregation_job_id,
+                                helper_aggregation_job_id: Some(random()),
                             },
                             AggregationJobStep::from(1),
                         ))
@@ -260,7 +259,6 @@ impl CollectionJobTestCase {
                     let client_timestamp_interval =
                         Interval::minimal(*report.metadata().time()).unwrap();
                     let batch_interval = client_timestamp_interval;
-                    let helper_aggregation_job_id = random();
                     tx.put_client_report(&report).await.unwrap();
                     tx.scrub_client_report(report.task_id(), report.metadata().id())
                         .await
@@ -273,7 +271,7 @@ impl CollectionJobTestCase {
                                 (),
                                 client_timestamp_interval,
                                 AggregationJobState::Finished {
-                                    helper_aggregation_job_id,
+                                    helper_aggregation_job_id: Some(random()),
                                 },
                                 AggregationJobStep::from(1),
                             ),

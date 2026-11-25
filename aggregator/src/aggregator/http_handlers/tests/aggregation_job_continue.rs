@@ -339,7 +339,7 @@ async fn aggregate_continue_sync() {
             (),
             Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
             AggregationJobState::Finished {
-                helper_aggregation_job_id
+                helper_aggregation_job_id: Some(helper_aggregation_job_id),
             },
             AggregationJobStep::from(1),
         )
@@ -1622,7 +1622,7 @@ async fn aggregate_continue_verify_step_fails() {
             (),
             Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
             AggregationJobState::Finished {
-                helper_aggregation_job_id
+                helper_aggregation_job_id: Some(helper_aggregation_job_id),
             },
             AggregationJobStep::from(1),
         )

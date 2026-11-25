@@ -658,6 +658,7 @@ impl AggregationJobCreator {
                                 u64::try_from(report_aggregations.len()).unwrap_or(u64::MAX),
                                 &[],
                             );
+
                             aggregation_job_writer.put(aggregation_job, report_aggregations)?;
                         }
                     }
