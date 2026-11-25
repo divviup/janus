@@ -379,9 +379,12 @@ impl AggregationJobDatastoreId {
     #[cfg(feature = "test-util")]
     pub const TEST: Self = Self(0);
 
-    /// The next aggregation job datastore ID.
-    pub fn successor(&self) -> Self {
-        Self(self.0 + 1)
+    /// Increment this value, returning the previous value.
+    pub fn increment(&mut self) -> Self {
+        let prev = *self;
+        self.0 += 1;
+
+        prev
     }
 }
 
@@ -686,9 +689,12 @@ pub enum AggregationJobState {
     /// aggregation job lifecycle (§4.5 [dap-20]). Output shares have been committed to batch
     /// buckets for collection. This is a terminal state indicating normal completion.
     ///
+    /// The aggregation job ID is not known if it failed early enough in its lifecycle, that is,
+    /// if it failed in the leader before the helper could choose a job ID.
+    ///
     /// Both leaders and helpers can enter this state.
     Finished {
-        helper_aggregation_job_id: AggregationJobId,
+        helper_aggregation_job_id: Option<AggregationJobId>,
     },
     /// Job processing encountered an unrecoverable error and was explicitly abandoned.
     ///
@@ -731,11 +737,9 @@ impl AggregationJobState {
                     helper_aggregation_job_id,
                 })
             }
-            (AggregationJobStateCode::Finished, Some(helper_aggregation_job_id)) => {
-                Ok(Self::Finished {
-                    helper_aggregation_job_id,
-                })
-            }
+            (AggregationJobStateCode::Finished, helper_aggregation_job_id) => Ok(Self::Finished {
+                helper_aggregation_job_id,
+            }),
             (AggregationJobStateCode::Abandoned, helper_aggregation_job_id) => {
                 Ok(Self::Abandoned {
                     helper_aggregation_job_id,
@@ -770,14 +774,14 @@ impl AggregationJobState {
             Self::LeaderInit => None,
             Self::Abandoned {
                 helper_aggregation_job_id,
+            }
+            | Self::Finished {
+                helper_aggregation_job_id,
             } => helper_aggregation_job_id.as_ref(),
             Self::Active {
                 helper_aggregation_job_id,
             }
             | Self::AwaitingRequest {
-                helper_aggregation_job_id,
-            }
-            | Self::Finished {
                 helper_aggregation_job_id,
             }
             | Self::Deleted {

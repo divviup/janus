@@ -1919,7 +1919,7 @@ async fn roundtrip_aggregation_job(ephemeral_datastore: EphemeralDatastore) {
     let new_leader_aggregation_job = leader_aggregation_job
         .clone()
         .with_state(AggregationJobState::Finished {
-            helper_aggregation_job_id: random(),
+            helper_aggregation_job_id: Some(random()),
         })
         .with_last_request_hash([1; 32]);
     let new_helper_aggregation_job = helper_aggregation_job
@@ -2137,7 +2137,7 @@ async fn aggregation_job_acquire_release(ephemeral_datastore: EphemeralDatastore
                         (),
                         Interval::minimal(START_TIME).unwrap(),
                         AggregationJobState::Finished {
-                            helper_aggregation_job_id: random(),
+                            helper_aggregation_job_id: Some(random()),
                         },
                         AggregationJobStep::from(1),
                     ))
@@ -4715,7 +4715,7 @@ async fn get_collection_job_maybe_leases(ephemeral_datastore: EphemeralDatastore
             (),
             Interval::minimal(now).unwrap(),
             AggregationJobState::Finished {
-                helper_aggregation_job_id: random(),
+                helper_aggregation_job_id: Some(random()),
             },
             AggregationJobStep::from(1),
         ),
@@ -4726,7 +4726,7 @@ async fn get_collection_job_maybe_leases(ephemeral_datastore: EphemeralDatastore
             (),
             Interval::minimal(three_hundred_seconds_later).unwrap(),
             AggregationJobState::Finished {
-                helper_aggregation_job_id: random(),
+                helper_aggregation_job_id: Some(random()),
             },
             AggregationJobStep::from(1),
         ),
@@ -4737,7 +4737,7 @@ async fn get_collection_job_maybe_leases(ephemeral_datastore: EphemeralDatastore
             (),
             Interval::minimal(now).unwrap(),
             AggregationJobState::Finished {
-                helper_aggregation_job_id: random(),
+                helper_aggregation_job_id: Some(random()),
             },
             AggregationJobStep::from(1),
         ),
@@ -5103,7 +5103,7 @@ async fn time_interval_collection_job_acquire_release_happy_path(
         )
         .unwrap(),
         AggregationJobState::Finished {
-            helper_aggregation_job_id: random(),
+            helper_aggregation_job_id: Some(random()),
         },
         AggregationJobStep::from(1),
     );
@@ -5286,7 +5286,7 @@ async fn leader_selected_collection_job_acquire_release_happy_path(
         batch_id,
         Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
         AggregationJobState::Finished {
-            helper_aggregation_job_id: random(),
+            helper_aggregation_job_id: Some(random()),
         },
         AggregationJobStep::from(1),
     );
@@ -5459,7 +5459,7 @@ async fn collection_job_acquire_release_job_finished(ephemeral_datastore: Epheme
         (),
         Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
         AggregationJobState::Finished {
-            helper_aggregation_job_id: random(),
+            helper_aggregation_job_id: Some(random()),
         },
         AggregationJobStep::from(1),
     );
@@ -5528,7 +5528,7 @@ async fn collection_job_acquire_job_max(ephemeral_datastore: EphemeralDatastore)
                 )
                 .unwrap(),
                 AggregationJobState::Finished {
-                    helper_aggregation_job_id: random(),
+                    helper_aggregation_job_id: Some(random()),
                 },
                 AggregationJobStep::from(1),
             ),
@@ -5553,7 +5553,7 @@ async fn collection_job_acquire_job_max(ephemeral_datastore: EphemeralDatastore)
                 )
                 .unwrap(),
                 AggregationJobState::Finished {
-                    helper_aggregation_job_id: random(),
+                    helper_aggregation_job_id: Some(random()),
                 },
                 AggregationJobStep::from(1),
             ),
@@ -5689,7 +5689,7 @@ async fn collection_job_acquire_state_filtering(ephemeral_datastore: EphemeralDa
                 )
                 .unwrap(),
                 AggregationJobState::Finished {
-                    helper_aggregation_job_id: random(),
+                    helper_aggregation_job_id: Some(random()),
                 },
                 AggregationJobStep::from(1),
             ),
@@ -5714,7 +5714,7 @@ async fn collection_job_acquire_state_filtering(ephemeral_datastore: EphemeralDa
                 )
                 .unwrap(),
                 AggregationJobState::Finished {
-                    helper_aggregation_job_id: random(),
+                    helper_aggregation_job_id: Some(random()),
                 },
                 AggregationJobStep::from(1),
             ),
@@ -5739,7 +5739,7 @@ async fn collection_job_acquire_state_filtering(ephemeral_datastore: EphemeralDa
                 )
                 .unwrap(),
                 AggregationJobState::Finished {
-                    helper_aggregation_job_id: random(),
+                    helper_aggregation_job_id: Some(random()),
                 },
                 AggregationJobStep::from(1),
             ),
@@ -7046,7 +7046,7 @@ async fn roundtrip_outstanding_batch(ephemeral_datastore: EphemeralDatastore) {
                         batch_id_1,
                         Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
                         AggregationJobState::Finished {
-                            helper_aggregation_job_id: random(),
+                            helper_aggregation_job_id: Some(random()),
                         },
                         AggregationJobStep::from(1),
                     );
@@ -7098,7 +7098,7 @@ async fn roundtrip_outstanding_batch(ephemeral_datastore: EphemeralDatastore) {
                         batch_id_1,
                         Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
                         AggregationJobState::Finished {
-                            helper_aggregation_job_id: random(),
+                            helper_aggregation_job_id: Some(random()),
                         },
                         AggregationJobStep::from(1),
                     );
@@ -7140,7 +7140,7 @@ async fn roundtrip_outstanding_batch(ephemeral_datastore: EphemeralDatastore) {
                         batch_id_2,
                         Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
                         AggregationJobState::Finished {
-                            helper_aggregation_job_id: random(),
+                            helper_aggregation_job_id: Some(random()),
                         },
                         AggregationJobStep::from(1),
                     );
