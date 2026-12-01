@@ -146,6 +146,9 @@ impl HttpResponse {
 /// Errors from handling `HeaderMap`.
 #[derive(Debug, thiserror::Error)]
 pub enum HeaderMapExtError {
+    /// The HTTP location header is not in the response.
+    #[error("location header misisng from response")]
+    MissingLocationHeader,
     /// An HTTP location header was malformed.
     #[error("malformed location header {1}: {0}")]
     MalformedLocationHeader(&'static str, String),
@@ -158,6 +161,12 @@ pub enum HeaderMapExtError {
     /// Unexpected Task ID in the HTTP location header.
     #[error("unexpected task ID {0} in HTTP location header")]
     UnexpectedTaskId(TaskId),
+    /// Unexpected aggregation job ID in the HTTP location header.
+    #[error("unexpected aggregation job ID {0} in HTTP location header")]
+    UnexpectedAggregationJobId(AggregationJobId),
+    /// Unexpected aggregation job step in the HTTP location header.
+    #[error("unexpected aggregation job step {0} in HTTP location header")]
+    UnexpectedAggregationJobStep(AggregationJobStep),
     /// Invalid URI.
     #[error("{0}")]
     InvalidUri(#[from] InvalidUri),
@@ -175,18 +184,41 @@ pub trait HeaderMapExt {
     fn aggregation_job_id_from_location(
         &self,
         task_id: TaskId,
-    ) -> Result<Option<(AggregationJobId, AggregationJobStep)>, HeaderMapExtError> {
-        let location = match self.location_header()? {
-            Some(l) => l,
-            None => return Ok(None),
-        };
+    ) -> Result<(AggregationJobId, AggregationJobStep), HeaderMapExtError> {
+        let location = self
+            .location_header()?
+            .ok_or(HeaderMapExtError::MissingLocationHeader)?;
 
         let id = Self::id_from_path(task_id, "aggregation_jobs", location.path())?;
         let step = Self::aggregation_job_step_from_query(location.query().ok_or_else(|| {
             HeaderMapExtError::MalformedLocationHeader("missing query", location.to_string())
         })?)?;
 
-        Ok(Some((id, step)))
+        Ok((id, step))
+    }
+
+    /// Validate the contents of an aggregation job location.
+    ///
+    /// When a helper defers aggregation job handling, the response headers MUST include a Location
+    /// header pointing to the aggregation job with a step value matching what was sent ([1]). The
+    /// leader doesn't use this information but verifies that it's correct.
+    ///
+    /// [1]: https://datatracker.ietf.org/doc/html/draft-ietf-ppm-dap-20#section-4.5.4.2
+    fn validate_aggregation_job_location(
+        &self,
+        task_id: TaskId,
+        expected_aggregation_job_id: AggregationJobId,
+        expected_step: AggregationJobStep,
+    ) -> Result<(), HeaderMapExtError> {
+        let (job_id, step) = self.aggregation_job_id_from_location(task_id)?;
+        if job_id != expected_aggregation_job_id {
+            return Err(HeaderMapExtError::UnexpectedAggregationJobId(job_id));
+        }
+        if step != expected_step {
+            return Err(HeaderMapExtError::UnexpectedAggregationJobStep(step));
+        }
+
+        Ok(())
     }
 
     /// Parse collection job ID from HTTP "Location" header and check the task ID.
@@ -1026,7 +1058,6 @@ mod tests {
                 &format!("{AGGREGATION_JOB_PATH}?step=1")
             )])
             .aggregation_job_id_from_location(task_id)
-            .unwrap()
             .unwrap(),
             (aggregation_job_id, aggregation_job_step),
         );
@@ -1038,7 +1069,6 @@ mod tests {
                 &format!("{AGGREGATION_JOB_PATH}?key=value&step=1&other_key=value")
             )])
             .aggregation_job_id_from_location(task_id)
-            .unwrap()
             .unwrap(),
             (aggregation_job_id, aggregation_job_step),
         );
@@ -1071,6 +1101,49 @@ mod tests {
             .aggregation_job_id_from_location(task_id)
             .unwrap_err(),
             HeaderMapExtError::MalformedQuery(..)
+        );
+    }
+
+    #[test]
+    fn validate_aggregation_job_location() {
+        const AGGREGATION_JOB_PATH: &str = "/tasks/ii_NZYRUHjMI9YCQMmD2ZJNUpLiVz1KHEg-ANpWWnG4/aggregation_jobs/_Ruk_njErWlidLK2YtFxPA?step=1";
+        let task_id = TaskId::from_str("ii_NZYRUHjMI9YCQMmD2ZJNUpLiVz1KHEg-ANpWWnG4").unwrap();
+        let aggregation_job_id = AggregationJobId::from_str("_Ruk_njErWlidLK2YtFxPA").unwrap();
+        let aggregation_job_step = AggregationJobStep::from(1);
+
+        let header_map = header_map(&[(http::header::LOCATION, AGGREGATION_JOB_PATH)]);
+
+        assert_matches!(
+            header_map
+                .validate_aggregation_job_location(
+                    TaskId::from_str("s3Y_9dN147b9wbMLD3BqW8y9QGVClBaNv2SGOI49mWs").unwrap(),
+                    aggregation_job_id,
+                    aggregation_job_step,
+                )
+                .unwrap_err(),
+            HeaderMapExtError::UnexpectedTaskId(..)
+        );
+
+        assert_matches!(
+            header_map
+                .validate_aggregation_job_location(
+                    task_id,
+                    AggregationJobId::from_str("U_XZ_vW9yzIzURrYe4JuFQ").unwrap(),
+                    aggregation_job_step,
+                )
+                .unwrap_err(),
+            HeaderMapExtError::UnexpectedAggregationJobId(..)
+        );
+
+        assert_matches!(
+            header_map
+                .validate_aggregation_job_location(
+                    task_id,
+                    aggregation_job_id,
+                    AggregationJobStep::from(22),
+                )
+                .unwrap_err(),
+            HeaderMapExtError::UnexpectedAggregationJobStep(..)
         );
     }
 }
