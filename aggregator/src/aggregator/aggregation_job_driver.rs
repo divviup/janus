@@ -26,15 +26,17 @@ use janus_aggregator_core::{
 };
 use janus_core::{
     http::check_content_type,
-    retries::{HeaderMapExt, is_retryable_http_client_error, is_retryable_http_status},
+    retries::{
+        HeaderMapExt, HttpResponse, is_retryable_http_client_error, is_retryable_http_status,
+    },
     time::{Clock, DateTimeExt},
     vdaf::vdaf_application_context,
     vdaf_dispatch,
 };
 use janus_messages::{
     AggregationJobContinueReq, AggregationJobId, AggregationJobInitializeReq, AggregationJobResp,
-    MediaType, ReportError, ReportMetadata, ReportShare, Role, VerifyContinue, VerifyInit,
-    VerifyResp, VerifyStepResult,
+    AggregationJobStep, MediaType, ReportError, ReportMetadata, ReportShare, Role, TaskId,
+    VerifyContinue, VerifyInit, VerifyResp, VerifyStepResult,
     batch_mode::{LeaderSelected, TimeInterval},
     extensions_are_strictly_increasing,
 };
@@ -397,7 +399,7 @@ where
 
             _ => Err(Error::Internal(
                 format!(
-                    "unexpected combination of report aggregation states (saw_init = {saw_init}, \
+                    "unexpected combination of report aggregation states (saw_init = {saw_init},
                     saw_continue = {saw_continue}, saw_poll = {saw_poll},
                     saw_finished = {saw_finished}, aggregation_job.dap_id = {:?})",
                     aggregation_job.dap_id(),
@@ -672,18 +674,22 @@ where
                 .get(RETRY_AFTER)
                 .map(parse_retry_after)
                 .transpose()?;
-            // TODO(timg): I think step should always be 0 here?
             let (helper_aggregation_job_id, step) = http_response
                 .headers()
                 .aggregation_job_id_from_location(*task.id())
                 .map_err(|e| Error::InvalidHelperResponse {
                     resource_type: "aggregation job",
                     description: e.into(),
-                })?
-                .ok_or_else(|| Error::InvalidHelperResponse {
-                    resource_type: "aggregation job",
-                    description: "missing location header in aggregation job POST response".into(),
                 })?;
+            // Step MUST be 0 after initialization
+            // <https://datatracker.ietf.org/doc/html/draft-ietf-ppm-dap-20#section-4.5.4.2>
+            if step != AggregationJobStep::from(0) {
+                return Err(Error::InvalidHelperResponse {
+                    resource_type: "aggregation job",
+                    description:
+                        "helper indicated nonzero step after aggregation job initialization".into(),
+                });
+            }
 
             aggregation_job = aggregation_job.with_state(AggregationJobState::Active {
                 helper_aggregation_job_id,
@@ -886,19 +892,12 @@ where
         )
         .await?;
 
-        let retry_after = http_response
-            .headers()
-            .get(RETRY_AFTER)
-            .map(parse_retry_after)
-            .transpose()?;
-        let body = http_response.body();
-        let resp = if !body.is_empty() {
-            check_content_type::<AggregationJobResp>(http_response.headers())
-                .map_err(|e| Error::BadContentType(e.into()))?;
-            Some(AggregationJobResp::get_decoded(body).map_err(Error::MessageDecode)?)
-        } else {
-            None
-        };
+        let (retry_after, resp) = self.validate_aggregation_job_resp_headers(
+            &http_response,
+            *task.id(),
+            aggregation_job_dap_id,
+            aggregation_job.step(),
+        )?;
 
         self.step_aggregation_job_leader_process_response(
             datastore,
@@ -984,20 +983,12 @@ where
         )
         .await?;
 
-        let retry_after = http_response
-            .headers()
-            .get(RETRY_AFTER)
-            .map(parse_retry_after)
-            .transpose()?;
-        let body = http_response.body();
-        // TODO(timg): need to check for a location header here so leader can figure out the job ID
-        let resp = if !body.is_empty() {
-            check_content_type::<AggregationJobResp>(http_response.headers())
-                .map_err(|e| Error::BadContentType(e.into()))?;
-            Some(AggregationJobResp::get_decoded(body).map_err(Error::MessageDecode)?)
-        } else {
-            None
-        };
+        let (retry_after, resp) = self.validate_aggregation_job_resp_headers(
+            &http_response,
+            *task.id(),
+            aggregation_job_dap_id,
+            aggregation_job.step(),
+        )?;
 
         self.step_aggregation_job_leader_process_response(
             datastore,
@@ -1011,6 +1002,41 @@ where
             resp,
         )
         .await
+    }
+
+    fn validate_aggregation_job_resp_headers(
+        &self,
+        http_response: &HttpResponse,
+        task_id: TaskId,
+        aggregation_job_dap_id: AggregationJobId,
+        step: AggregationJobStep,
+    ) -> Result<(Option<RetryAfter>, Option<AggregationJobResp>), Error> {
+        let retry_after = http_response
+            .headers()
+            .get(RETRY_AFTER)
+            .map(parse_retry_after)
+            .transpose()?;
+
+        let body = http_response.body();
+        let resp = if body.is_empty() {
+            // Empty response body: the helper is deferring job handling.
+            http_response
+                .headers()
+                .validate_aggregation_job_location(task_id, aggregation_job_dap_id, step)
+                .map_err(|e| Error::InvalidHelperResponse {
+                    resource_type: "aggregation job",
+                    description: e.into(),
+                })?;
+
+            None
+        } else {
+            // Non-empty response body: decode the body and process the response.
+            check_content_type::<AggregationJobResp>(http_response.headers())
+                .map_err(|e| Error::BadContentType(e.into()))?;
+            Some(AggregationJobResp::get_decoded(body).map_err(Error::MessageDecode)?)
+        };
+
+        Ok((retry_after, resp))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1528,8 +1554,8 @@ where
 
             _ => Err(Error::Internal(
                 format!(
-                    "unexpected combination of report aggregation states (saw_init = {saw_init}, \
-                    saw_continue = {saw_continue}, saw_finished = {saw_finished}, \
+                    "unexpected combination of report aggregation states (saw_init = {saw_init},
+                    saw_continue = {saw_continue}, saw_finished = {saw_finished},
                     aggregation_job.dap_id = {:?})",
                     aggregation_job.dap_id(),
                 )

@@ -802,7 +802,6 @@ pub mod test_util {
             let (aggregation_job_id, aggregation_job_step) = response
                 .headers()
                 .aggregation_job_id_from_location(*self.task.id())
-                .unwrap()
                 .unwrap();
 
             let aggregation_job_resp: AggregationJobResp =

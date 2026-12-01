@@ -1152,11 +1152,18 @@ mod tests {
         ds.run_unnamed_tx(|tx| {
             let task = task.clone();
             let reports = reports.clone();
+            let vdaf = vdaf.clone();
 
             Box::pin(async move {
                 tx.put_aggregator_task(&task).await.unwrap();
                 for report in &reports {
                     tx.put_client_report(report).await.unwrap();
+                    println!("report: {report:?}");
+
+                    let ds_report = tx
+                        .get_client_report(&vdaf, task.id(), report.metadata().id())
+                        .await;
+                    println!("report back from DS: {ds_report:?}");
                 }
                 Ok(())
             })
@@ -2985,6 +2992,7 @@ mod tests {
                 batch_1_reports.clone(),
                 batch_2_reports.clone(),
             );
+            let vdaf = vdaf.clone();
             Box::pin(async move {
                 tx.put_aggregator_task(&task).await.unwrap();
                 for report in batch_1_reports {
@@ -3161,7 +3169,6 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(agg_jobs.len(), quiescent_check_agg_jobs.len());
         agg_jobs.sort_by_key(|(agg_job, _)| agg_job.datastore_id());
         quiescent_check_agg_jobs.sort_by_key(|(agg_job, _)| agg_job.datastore_id());
         assert_eq!(agg_jobs, quiescent_check_agg_jobs);
@@ -3247,33 +3254,13 @@ mod tests {
                 })
             })
             .collect();
-        if is_unit_type::<A::AggregationParam>() {
-            for (_, report_id) in &all_seen_report_ids {
-                tx.verify_client_report_scrubbed(task_id, report_id).await;
-            }
-        }
-
-        // Verify that reports aggregated with a non-unit aggregation parameter do not get scrubbed.
-        // We check that a report is scrubbed by reading the report, since reading a report will
-        // fail if the report is scrubbed.
-        if !is_unit_type::<A::AggregationParam>() {
-            for (report_id, agg_param) in want_ra_states.keys() {
-                if all_seen_report_ids.contains(&(agg_param.clone(), report_id)) {
-                    continue;
-                }
-                tx.get_client_report(vdaf, task_id, report_id)
-                    .await
-                    .unwrap();
-            }
+        for (_, report_id) in &all_seen_report_ids {
+            tx.verify_client_report_scrubbed(task_id, report_id).await;
         }
 
         (
             agg_jobs_and_report_ids,
             merge_batch_aggregations_by_batch(batch_aggregations),
         )
-    }
-
-    fn is_unit_type<T: 'static>() -> bool {
-        TypeId::of::<T>() == TypeId::of::<()>()
     }
 }

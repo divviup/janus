@@ -46,7 +46,7 @@ use mockito::ServerGuard;
 use prio::{
     codec::Encode,
     vdaf::{
-        Aggregator, dummy,
+        Aggregator, Vdaf, dummy,
         prio3::{Prio3, Prio3Count},
     },
 };
@@ -68,7 +68,6 @@ use crate::{
 
 const DEFAULT_ASYNC_POLL_INTERVAL: StdDuration = StdDuration::from_secs(1);
 
-/*
 #[tokio::test]
 async fn aggregation_job_driver() {
     // This is a minimal test that AggregationJobDriver::run() will successfully find
@@ -77,51 +76,7 @@ async fn aggregation_job_driver() {
     // Note that we actually step twice to ensure that lease-release & re-acquiry works as
     // expected.
 
-    // Setup.
-    install_test_trace_subscriber();
-    initialize_rustls();
-    let mut server = mockito::Server::new_async().await;
-    let clock = MockClock::default();
-    let mut runtime_manager = TestRuntimeManager::new();
-    let ephemeral_datastore = ephemeral_datastore().await;
-    let ds = Arc::new(ephemeral_datastore.datastore(clock.clone()).await);
-    ds.put_hpke_key().await.unwrap();
-    let vdaf = Arc::new(dummy::Vdaf::new(2));
-    let task = TaskBuilder::new(
-        BatchMode::TimeInterval,
-        AggregationMode::Synchronous,
-        VdafInstance::Fake { rounds: 2 },
-    )
-    .with_helper_aggregator_endpoint(server.url().parse().unwrap())
-    .build();
-    let leader_task = task.leader_view().unwrap();
-
-    let time = clock.now().to_time(task.time_precision());
-    let batch_identifier = TimeInterval::to_batch_identifier(&(), &time).unwrap();
-    let verify_key: VerifyKey<0> = task.vdaf_verify_key().unwrap();
-    let measurement = 13;
-    let aggregation_param = dummy::AggregationParam(7);
-    let agg_auth_token = task.aggregator_auth_token().clone();
-    let helper_hpke_keypair = HpkeKeypair::test();
-    let helper_aggregation_job_id = random();
-
-    let accepted_report_metadata = ReportMetadata::new(random(), time, Vec::new());
-    let accepted_transcript = run_vdaf(
-        vdaf.as_ref(),
-        task.id(),
-        verify_key.as_bytes(),
-        &aggregation_param,
-        accepted_report_metadata.id(),
-        &measurement,
-    );
-    let accepted_report = LeaderStoredReport::generate(
-        *task.id(),
-        task.task_configuration(),
-        accepted_report_metadata,
-        helper_hpke_keypair.config(),
-        Vec::new(),
-        &accepted_transcript,
-    );
+    let mut test_case = AggregationJobDriverTestCase::new().await;
 
     let report_errors = [
         ReportError::BatchCollected,
@@ -138,20 +93,21 @@ async fn aggregation_job_driver() {
     let mut rejected_reports: Vec<_> = report_errors
         .into_iter()
         .map(|verify_error| {
-            let rejected_report_metadata = ReportMetadata::new(random(), time, Vec::new());
+            let rejected_report_metadata =
+                ReportMetadata::new(random(), test_case.time, Vec::new());
             let rejected_transcript = run_vdaf(
-                vdaf.as_ref(),
-                task.id(),
-                verify_key.as_bytes(),
-                &aggregation_param,
+                &test_case.vdaf,
+                test_case.task.id(),
+                test_case.task.vdaf_verify_key().unwrap().as_bytes(),
+                &test_case.aggregation_parameter,
                 rejected_report_metadata.id(),
-                &measurement,
+                &13,
             );
             let rejected_report = LeaderStoredReport::generate(
-                *task.id(),
-                task.task_configuration(),
+                *test_case.task.id(),
+                test_case.task.task_configuration(),
                 rejected_report_metadata,
-                helper_hpke_keypair.config(),
+                HpkeKeypair::test().config(),
                 Vec::new(),
                 &rejected_transcript,
             );
@@ -161,25 +117,21 @@ async fn aggregation_job_driver() {
         .collect();
     rejected_reports.sort_by_key(|(report, _)| *report.metadata().id());
 
-    let aggregation_job_datastore_id = ds
+    let mut expected_report_states =
+        Vec::from([ReportAggregationState::<0, dummy::Vdaf>::Finished]);
+    for (_, report_error) in &rejected_reports {
+        expected_report_states.push(ReportAggregationState::Failed {
+            report_error: *report_error,
+        });
+    }
+
+    test_case
+        .datastore
         .run_unnamed_tx(|tx| {
-            let (task, accepted_report, rejected_reports, aggregation_param) = (
-                leader_task.clone(),
-                accepted_report.clone(),
-                rejected_reports.clone(),
-                aggregation_param,
-            );
+            let rejected_reports = rejected_reports.clone();
+            let job_id = test_case.aggregation_job_datastore_id.unwrap();
 
             Box::pin(async move {
-                tx.put_aggregator_task(&task).await.unwrap();
-                tx.put_client_report(&accepted_report).await.unwrap();
-                tx.scrub_client_report(accepted_report.task_id(), accepted_report.metadata().id())
-                    .await
-                    .unwrap();
-                tx.mark_report_aggregated(task.id(), accepted_report.metadata().id())
-                    .await
-                    .unwrap();
-
                 for (rejected_report, _) in &rejected_reports {
                     tx.put_client_report(rejected_report).await.unwrap();
                     tx.scrub_client_report(
@@ -188,28 +140,13 @@ async fn aggregation_job_driver() {
                     )
                     .await
                     .unwrap();
-                    tx.mark_report_aggregated(task.id(), rejected_report.metadata().id())
-                        .await
-                        .unwrap();
-                }
-
-                let job_id = tx
-                    .put_aggregation_job(&UnwrittenAggregationJob::new(
-                        *task.id(),
-                        aggregation_param,
-                        (),
-                        Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::LeaderInit,
-                        AggregationJobStep::from(0),
-                    ))
+                    tx.mark_report_aggregated(
+                        rejected_report.task_id(),
+                        rejected_report.metadata().id(),
+                    )
                     .await
                     .unwrap();
-
-                tx.put_report_aggregation(
-                    &accepted_report.as_leader_init_report_aggregation(job_id, 0),
-                )
-                .await
-                .unwrap();
+                }
 
                 for (ord, (rejected_report, _)) in rejected_reports.iter().enumerate() {
                     tx.put_report_aggregation(
@@ -219,220 +156,86 @@ async fn aggregation_job_driver() {
                     .unwrap();
                 }
 
-                tx.put_batch_aggregation(&BatchAggregation::<0, TimeInterval, dummy::Vdaf>::new(
-                    *task.id(),
-                    batch_identifier,
-                    aggregation_param,
-                    0,
-                    Interval::minimal(time).unwrap(),
-                    BatchAggregationState::Aggregating {
-                        aggregate_share: None,
-                        report_count: 0,
-                        checksum: ReportIdChecksum::default(),
-                        aggregation_jobs_created: 1,
-                        aggregation_jobs_terminated: 0,
-                    },
-                ))
-                .await
-                .unwrap();
-
-                Ok(job_id)
+                Ok(())
             })
         })
         .await
         .unwrap();
 
     // Setup: prepare mocked HTTP responses.
-    let helper_create_mock = server
-        .mock("POST", task.aggregation_job_creation_uri().unwrap().path())
-        .match_authentication_token(&agg_auth_token)
-        .match_header(
-            CONTENT_TYPE.as_str(),
-            AggregationJobInitializeReq::MEDIA_TYPE,
-        )
-        .with_status(200)
-        .with_header(CONTENT_TYPE.as_str(), AggregationJobResp::MEDIA_TYPE)
-        .with_aggregation_job_location(*task.id(), helper_aggregation_job_id, AggregationJobStep(0))
-        .with_body(
-            AggregationJobResp {
-                verify_resps: Vec::from([VerifyResp::new(
-                    *accepted_report.metadata().id(),
-                    VerifyStepResult::Continue {
-                        message: accepted_transcript.helper_verify_transitions[0]
-                            .message()
-                            .unwrap()
-                            .clone(),
-                    },
-                )])
-                .into_iter()
-                .chain(
-                    // Simulate helper rejecting the remaining reports due to various ReportErrors
-                    rejected_reports
-                        .iter()
-                        .map(|(rejected_report, report_error)| {
-                            VerifyResp::new(
-                                *rejected_report.metadata().id(),
-                                VerifyStepResult::Reject(*report_error),
-                            )
-                        }),
-                )
-                .collect(),
-            }
-            .get_encoded()
-            .unwrap(),
-        )
-        .create_async();
-    let helper_continue_mock = server
-        .mock(
-            "POST",
-            task.aggregation_job_uri(helper_aggregation_job_id, None)
-                .unwrap()
-                .path(),
-        )
-        .match_authentication_token(&agg_auth_token)
-        .match_header(CONTENT_TYPE.as_str(), AggregationJobContinueReq::MEDIA_TYPE)
-        .with_status(200)
-        .with_header(CONTENT_TYPE.as_str(), AggregationJobResp::MEDIA_TYPE)
-        .with_body(
-            AggregationJobResp {
-                verify_resps: Vec::from([VerifyResp::new(
-                    *accepted_report.metadata().id(),
-                    VerifyStepResult::Finished,
-                )]),
-            }
-            .get_encoded()
-            .unwrap(),
-        )
-        .create_async();
-    let mocked_aggregates = join_all([helper_create_mock, helper_continue_mock]).await;
-    let aggregation_job_driver = Arc::new(AggregationJobDriver::new(
-        reqwest::Client::new(),
-        LimitedRetryer::new(0),
-        &noop_meter(),
-        BATCH_AGGREGATION_SHARD_COUNT,
-        TASK_AGGREGATION_COUNTER_SHARD_COUNT,
-        HpkeKeypairCache::DEFAULT_REFRESH_INTERVAL,
-        DEFAULT_ASYNC_POLL_INTERVAL,
-    ));
-    let stopper = Stopper::new();
+    let helper_create_mock = test_case
+        .mocked_aggregation_job_creation(&AggregationJobResp {
+            verify_resps: Vec::from([VerifyResp::new(
+                *test_case.report_metadata.id(),
+                VerifyStepResult::Continue {
+                    message: test_case.transcript.helper_verify_transitions[0]
+                        .message()
+                        .unwrap()
+                        .clone(),
+                },
+            )])
+            .into_iter()
+            .chain(
+                // Simulate helper rejecting the remaining reports due to various ReportErrors
+                rejected_reports
+                    .iter()
+                    .map(|(rejected_report, report_error)| {
+                        VerifyResp::new(
+                            *rejected_report.metadata().id(),
+                            VerifyStepResult::Reject(*report_error),
+                        )
+                    }),
+            )
+            .collect(),
+        })
+        .await;
 
-    // Run. Let the aggregation job driver step aggregation jobs, then kill it.
-    let aggregation_job_driver = Arc::new(
-        JobDriver::new(
-            Arc::new(clock),
-            runtime_manager.with_label("stepper"),
-            noop_meter(),
-            stopper.clone(),
-            StdDuration::from_secs(1),
-            10,
-            StdDuration::from_secs(60),
-            aggregation_job_driver.make_incomplete_job_acquirer_callback(
-                Arc::clone(&ds),
-                StdDuration::from_secs(600),
-            ),
-            aggregation_job_driver.make_job_stepper_callback(Arc::clone(&ds), 5),
-        )
-        .unwrap(),
-    );
+    test_case.step_driver::<TimeInterval>().await;
+    helper_create_mock.assert_async().await;
 
-    let task_handle = runtime_manager
-        .with_label("driver")
-        .spawn(aggregation_job_driver.run());
+    let helper_continue_mock = test_case
+        .mocked_aggregation_job_continuation(&AggregationJobResp {
+            verify_resps: Vec::from([VerifyResp::new(
+                *test_case.report_metadata.id(),
+                VerifyStepResult::Finished,
+            )]),
+        })
+        .await;
 
-    tracing::info!("awaiting stepper tasks");
-    // Wait for all of the aggregation job stepper tasks to complete.
-    timeout(
-        StdDuration::from_secs(30),
-        runtime_manager.wait_for_completed_tasks("stepper", 2),
-    )
-    .await
-    .unwrap();
-    // Stop the aggregation job driver.
-    stopper.stop();
-    // Wait for the aggregation job driver task to complete.
-    task_handle.await.unwrap();
-
-    // Verify.
-    for mocked_aggregate in mocked_aggregates {
-        mocked_aggregate.assert_async().await;
-    }
-
-    let want_aggregation_job = AggregationJob::<0, TimeInterval, _>::new(
-        aggregation_job_datastore_id,
-        *task.id(),
-        aggregation_param,
-        (),
-        Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-        AggregationJobState::Finished {
-            helper_aggregation_job_id,
-        },
-        AggregationJobStep::from(2),
-    );
-    let want_accepted_report_aggregation = ReportAggregation::<0, dummy::Vdaf>::new(
-        *task.id(),
-        aggregation_job_datastore_id,
-        *accepted_report.metadata().id(),
-        *accepted_report.metadata().time(),
-        0,
-        None,
-        ReportAggregationState::Finished,
-    );
-    let want_batch_aggregations =
-        Vec::from([BatchAggregation::<0, TimeInterval, dummy::Vdaf>::new(
-            *task.id(),
-            batch_identifier,
-            aggregation_param,
-            0,
-            Interval::minimal(time).unwrap(),
-            BatchAggregationState::Aggregating {
-                aggregate_share: Some(accepted_transcript.leader_aggregate_share),
+    test_case
+        .step_driver_expecting_states::<TimeInterval>(
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(test_case.aggregation_job_dap_id),
+            },
+            AggregationJobStep::from(2),
+            &expected_report_states,
+            &[BatchAggregationState::Aggregating {
+                aggregate_share: Some(test_case.transcript.leader_aggregate_share),
                 report_count: 1,
-                checksum: ReportIdChecksum::for_report_id(accepted_report.metadata().id()),
+                checksum: ReportIdChecksum::for_report_id(test_case.report_metadata.id()),
                 aggregation_jobs_created: 1,
                 aggregation_jobs_terminated: 1,
-            },
-        )]);
+            }],
+        )
+        .await;
+    helper_continue_mock.assert_async().await;
 
-    let (
-        got_aggregation_job,
-        got_accepted_report_aggregation,
-        got_rejected_report_aggregations,
-        got_batch_aggregations,
-    ) = ds
+    let got_rejected_report_aggregations = test_case
+        .datastore
         .run_unnamed_tx(|tx| {
-            let vdaf = Arc::clone(&vdaf);
-            let task = task.clone();
-            let accepted_report_id = *accepted_report.metadata().id();
+            let vdaf = test_case.vdaf.clone();
+            let task_id = *test_case.task.id();
+            let aggregation_job_datastore_id = test_case.aggregation_job_datastore_id.unwrap();
             let rejected_reports = rejected_reports.clone();
 
             Box::pin(async move {
-                let aggregation_job = tx
-                    .get_aggregation_job::<0, TimeInterval, dummy::Vdaf>(
-                        task.id(),
-                        aggregation_job_datastore_id,
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let accepted_report_aggregation = tx
-                    .get_report_aggregation_by_report_id(
-                        vdaf.as_ref(),
-                        &Role::Leader,
-                        task.id(),
-                        aggregation_job_datastore_id,
-                        &accepted_report_id,
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap();
-
                 let mut rejected_report_aggregations = Vec::new();
                 for (rejected_report, _) in rejected_reports {
                     let rejected_report_aggregation = tx
                         .get_report_aggregation_by_report_id(
-                            vdaf.as_ref(),
+                            &vdaf,
                             &Role::Leader,
-                            task.id(),
+                            &task_id,
                             aggregation_job_datastore_id,
                             rejected_report.metadata().id(),
                         )
@@ -444,59 +247,27 @@ async fn aggregation_job_driver() {
 
                 rejected_report_aggregations.sort_by_key(|ra| *ra.report_id());
 
-                let batch_aggregations = merge_batch_aggregations_by_batch(
-                    tx.get_batch_aggregations_for_task::<0, TimeInterval, dummy::Vdaf>(
-                        &vdaf,
-                        task.id(),
-                    )
-                    .await
-                    .unwrap(),
-                );
-                Ok((
-                    aggregation_job,
-                    accepted_report_aggregation,
-                    rejected_report_aggregations,
-                    batch_aggregations,
-                ))
+                Ok(rejected_report_aggregations)
             })
         })
         .await
         .unwrap();
 
-    assert_eq!(want_aggregation_job, got_aggregation_job);
-    assert_eq!(
-        want_accepted_report_aggregation,
-        got_accepted_report_aggregation
-    );
-
-    for (ord, ((rejected_report, report_error), got_rejected_report_aggregation)) in
-        rejected_reports
-            .iter()
-            .zip(got_rejected_report_aggregations)
-            .enumerate()
+    for ((_, report_error), got_rejected_report_aggregation) in rejected_reports
+        .iter()
+        .zip(got_rejected_report_aggregations)
     {
-        let want_rejected_report_aggregation = ReportAggregation::<0, dummy::Vdaf>::new(
-            *task.id(),
-            aggregation_job_datastore_id,
-            *rejected_report.metadata().id(),
-            *rejected_report.metadata().time(),
-            1 + ord as u64,
-            None,
-            ReportAggregationState::Failed {
-                report_error: *report_error,
-            },
-        );
         assert_eq!(
-            want_rejected_report_aggregation,
-            got_rejected_report_aggregation
-        );
+            got_rejected_report_aggregation.state(),
+            &ReportAggregationState::Failed {
+                report_error: *report_error
+            }
+        )
     }
 
-    assert_eq!(want_batch_aggregations, got_batch_aggregations);
-
     assert_task_aggregation_counter(
-        &ds,
-        *task.id(),
+        &test_case.datastore,
+        *test_case.task.id(),
         TaskAggregationCounter::new_with_values(
             1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
         ),
@@ -506,126 +277,73 @@ async fn aggregation_job_driver() {
 
 #[tokio::test]
 async fn leader_sync_time_interval_aggregation_job_init_single_step() {
-    // Setup: insert a client report and add it to a new aggregation job.
-    install_test_trace_subscriber();
-    initialize_rustls();
-    let mut server = mockito::Server::new_async().await;
-    let clock = MockClock::default();
-    let ephemeral_datastore = ephemeral_datastore().await;
-    let ds = Arc::new(ephemeral_datastore.datastore(clock.clone()).await);
-    ds.put_hpke_key().await.unwrap();
-    let vdaf = Arc::new(Prio3::new_count(2).unwrap());
+    let mut test_case = AggregationJobDriverTestCase::builder()
+        .with_vdaf_rounds(1)
+        .build()
+        .await;
 
-    let task = TaskBuilder::new(
-        BatchMode::TimeInterval,
-        AggregationMode::Synchronous,
-        VdafInstance::Prio3Count,
-    )
-    .with_helper_aggregator_endpoint(server.url().parse().unwrap())
-    .build();
-    let leader_task = task.leader_view().unwrap();
-
-    let time = clock.now().to_time(task.time_precision());
-    let batch_identifier = TimeInterval::to_batch_identifier(&(), &time).unwrap();
-    let report_metadata = ReportMetadata::new(random(), time, Vec::new());
-    let verify_key: VerifyKey<VERIFY_KEY_LENGTH_PRIO3> = task.vdaf_verify_key().unwrap();
-
-    let transcript = run_vdaf(
-        vdaf.as_ref(),
-        task.id(),
-        verify_key.as_bytes(),
-        &(),
-        report_metadata.id(),
-        &false,
-    );
-
-    let agg_auth_token = task.aggregator_auth_token();
-    let helper_hpke_keypair = HpkeKeypair::test();
-    let report = LeaderStoredReport::generate(
-        *task.id(),
-        task.task_configuration(),
-        report_metadata,
-        helper_hpke_keypair.config(),
-        Vec::new(),
-        &transcript,
-    );
     let repeated_public_extension_report = LeaderStoredReport::generate(
-        *task.id(),
-        task.task_configuration(),
+        *test_case.task.id(),
+        test_case.task.task_configuration(),
         ReportMetadata::new(
             random(),
-            time,
+            test_case.time,
             Vec::from([
                 Extension::new(ExtensionType::Taskbind, Vec::new()),
                 Extension::new(ExtensionType::Taskbind, Vec::new()),
             ]),
         ),
-        helper_hpke_keypair.config(),
+        HpkeKeypair::test().config(),
         Vec::new(),
-        &transcript,
+        &test_case.transcript,
     );
     let repeated_private_extension_report = LeaderStoredReport::generate(
-        *task.id(),
-        task.task_configuration(),
-        ReportMetadata::new(random(), time, Vec::new()),
-        helper_hpke_keypair.config(),
+        *test_case.task.id(),
+        test_case.task.task_configuration(),
+        ReportMetadata::new(random(), test_case.time, Vec::new()),
+        HpkeKeypair::test().config(),
         Vec::from([
             Extension::new(ExtensionType::Taskbind, Vec::new()),
             Extension::new(ExtensionType::Taskbind, Vec::new()),
         ]),
-        &transcript,
+        &test_case.transcript,
     );
     let repeated_public_private_extension_report = LeaderStoredReport::generate(
-        *task.id(),
-        task.task_configuration(),
+        *test_case.task.id(),
+        test_case.task.task_configuration(),
         ReportMetadata::new(
             random(),
-            time,
+            test_case.time,
             Vec::from([Extension::new(ExtensionType::Taskbind, Vec::new())]),
         ),
-        helper_hpke_keypair.config(),
+        HpkeKeypair::test().config(),
         Vec::from([Extension::new(ExtensionType::Taskbind, Vec::new())]),
-        &transcript,
+        &test_case.transcript,
     );
 
-    let lease = ds
+    test_case
+        .datastore
         .run_unnamed_tx(|tx| {
-            let task = leader_task.clone();
-            let report = report.clone();
+            let task_id = *test_case.task.id();
+            let aggregation_job_datastore_id = test_case.aggregation_job_datastore_id.unwrap();
             let repeated_public_extension_report = repeated_public_extension_report.clone();
             let repeated_private_extension_report = repeated_private_extension_report.clone();
             let repeated_public_private_extension_report =
                 repeated_public_private_extension_report.clone();
 
             Box::pin(async move {
-                tx.put_aggregator_task(&task).await.unwrap();
-
                 for report in [
-                    &report,
                     &repeated_public_extension_report,
                     &repeated_private_extension_report,
                     &repeated_public_private_extension_report,
                 ] {
                     tx.put_client_report(report).await.unwrap();
-                    tx.scrub_client_report(report.task_id(), report.metadata().id())
+                    tx.scrub_client_report(&task_id, report.metadata().id())
                         .await
                         .unwrap();
                 }
 
-                let job_id = tx
-                    .put_aggregation_job(&UnwrittenAggregationJob::new(
-                        *task.id(),
-                        (),
-                        (),
-                        Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::LeaderInit,
-                        AggregationJobStep::from(0),
-                    ))
-                    .await
-                    .unwrap();
-
                 for (ord, report) in [
-                    &report,
                     &repeated_public_extension_report,
                     &repeated_private_extension_report,
                     &repeated_public_private_extension_report,
@@ -633,311 +351,88 @@ async fn leader_sync_time_interval_aggregation_job_init_single_step() {
                 .iter()
                 .enumerate()
                 {
-                    tx.put_report_aggregation(
-                        &report.as_leader_init_report_aggregation(job_id, ord as u64),
-                    )
+                    tx.put_report_aggregation(&report.as_leader_init_report_aggregation(
+                        aggregation_job_datastore_id,
+                        ord as u64 + 1,
+                    ))
                     .await
                     .unwrap();
                 }
 
-                tx.put_batch_aggregation(&BatchAggregation::<
-                    VERIFY_KEY_LENGTH_PRIO3,
-                    TimeInterval,
-                    Prio3Count,
-                >::new(
-                    *task.id(),
-                    batch_identifier,
-                    (),
-                    0,
-                    Interval::minimal(time).unwrap(),
-                    BatchAggregationState::Aggregating {
-                        aggregate_share: None,
-                        report_count: 0,
-                        checksum: ReportIdChecksum::default(),
-                        aggregation_jobs_created: 1,
-                        aggregation_jobs_terminated: 0,
-                    },
-                ))
-                .await
-                .unwrap();
-
-                Ok(tx
-                    .acquire_incomplete_aggregation_jobs(&StdDuration::from_secs(60), 1)
-                    .await
-                    .unwrap()
-                    .remove(0))
+                Ok(())
             })
         })
         .await
         .unwrap();
-    assert_eq!(lease.leased().task_id(), task.id());
 
     // Setup: prepare mocked HTTP response. (first an error response, then a success)
     // (This is fragile in that it expects the leader request to be deterministically encoded.
     // It would be nicer to retrieve the request bytes from the mock, then do our own parsing &
     // verification -- but mockito does not expose this functionality at time of writing.)
-    let leader_request = AggregationJobInitializeReq::new(
-        0,
-        ().get_encoded().unwrap(),
-        Vec::new(),
-        Vec::from([VerifyInit::new(
-            ReportShare::new(
-                report.metadata().clone(),
-                report.public_share().get_encoded().unwrap(),
-                report.helper_encrypted_input_share().clone(),
-            ),
-            transcript.leader_verify_transitions[0]
-                .message()
+    let mocked_aggregate_failure = test_case
+        .mock_server
+        .mock(
+            "POST",
+            test_case
+                .task
+                .aggregation_job_creation_uri()
                 .unwrap()
-                .clone(),
-        )]),
-    );
-    let helper_response = AggregationJobResp {
-        verify_resps: Vec::from([VerifyResp::new(
-            *report.metadata().id(),
-            VerifyStepResult::Continue {
-                message: transcript.helper_verify_transitions[0]
-                    .message()
-                    .unwrap()
-                    .clone(),
-            },
-        )]),
-    };
-    let mocked_aggregate_failure = server
-        .mock("POST", task.aggregation_job_creation_uri().unwrap().path())
+                .path(),
+        )
         .with_status(500)
         .with_header("Content-Type", "application/problem+json")
         .with_body("{\"type\": \"urn:ietf:params:ppm:dap:error:unauthorizedRequest\"}")
         .create_async()
         .await;
-    let helper_aggregation_job_id = random();
-    let mocked_aggregate_success = server
-        .mock("POST", task.aggregation_job_creation_uri().unwrap().path())
-        .match_authentication_token(agg_auth_token)
-        .match_header(
-            CONTENT_TYPE.as_str(),
-            AggregationJobInitializeReq::MEDIA_TYPE,
-        )
-        .match_body(leader_request.get_encoded().unwrap())
-        .with_status(201)
-        .with_header(CONTENT_TYPE.as_str(), AggregationJobResp::MEDIA_TYPE)
-        .with_body(helper_response.get_encoded().unwrap())
-        .create_async()
+    let mocked_aggregate_success = test_case
+        .mocked_aggregation_job_creation(&AggregationJobResp {
+            verify_resps: Vec::from([VerifyResp::new(
+                *test_case.report_metadata.id(),
+                VerifyStepResult::Continue {
+                    message: test_case.transcript.helper_verify_transitions[0]
+                        .message()
+                        .unwrap()
+                        .clone(),
+                },
+            )]),
+        })
         .await;
 
     // Run: create an aggregation job driver & try to step the aggregation we've created twice.
-    let aggregation_job_driver = AggregationJobDriver::new(
-        reqwest::Client::builder().build().unwrap(),
-        LimitedRetryer::new(1),
-        &noop_meter(),
-        BATCH_AGGREGATION_SHARD_COUNT,
-        TASK_AGGREGATION_COUNTER_SHARD_COUNT,
-        HpkeKeypairCache::DEFAULT_REFRESH_INTERVAL,
-        DEFAULT_ASYNC_POLL_INTERVAL,
-    );
-    aggregation_job_driver
-        .step_aggregation_job(
-            ds.clone(),
-            aggregation_job_driver.make_keypair_cache(&ds).await,
-            lease,
+    test_case
+        .step_driver_expecting_states::<TimeInterval>(
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(test_case.aggregation_job_dap_id),
+            },
+            AggregationJobStep::from(1),
+            &[
+                ReportAggregationState::Finished,
+                ReportAggregationState::Failed {
+                    report_error: ReportError::InvalidMessage,
+                },
+                ReportAggregationState::Failed {
+                    report_error: ReportError::InvalidMessage,
+                },
+                ReportAggregationState::Failed {
+                    report_error: ReportError::InvalidMessage,
+                },
+            ],
+            &[BatchAggregationState::Aggregating {
+                aggregate_share: Some(test_case.transcript.leader_output_share.clone().into()),
+                report_count: 1,
+                checksum: ReportIdChecksum::for_report_id(test_case.report_metadata.id()),
+                aggregation_jobs_created: 1,
+                aggregation_jobs_terminated: 1,
+            }],
         )
-        .await
-        .unwrap();
+        .await;
 
-    // Verify.
     mocked_aggregate_failure.assert_async().await;
     mocked_aggregate_success.assert_async().await;
 
-    let want_aggregation_job =
-        AggregationJob::<VERIFY_KEY_LENGTH_PRIO3, TimeInterval, Prio3Count>::new(
-            *task.id(),
-            aggregation_job_id,
-            (),
-            (),
-            Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-            AggregationJobState::Finished,
-            AggregationJobStep::from(1),
-        );
-
-    let want_report_aggregation = ReportAggregation::<VERIFY_KEY_LENGTH_PRIO3, Prio3Count>::new(
-        *task.id(),
-        aggregation_job_id,
-        *report.metadata().id(),
-        *report.metadata().time(),
-        0,
-        None,
-        ReportAggregationState::Finished,
-    );
-    let want_repeated_public_extension_report_aggregation =
-        ReportAggregation::<VERIFY_KEY_LENGTH_PRIO3, Prio3Count>::new(
-            *task.id(),
-            aggregation_job_id,
-            *repeated_public_extension_report.metadata().id(),
-            *repeated_public_extension_report.metadata().time(),
-            1,
-            None,
-            ReportAggregationState::Failed {
-                report_error: ReportError::InvalidMessage,
-            },
-        );
-    let want_repeated_private_extension_report_aggregation =
-        ReportAggregation::<VERIFY_KEY_LENGTH_PRIO3, Prio3Count>::new(
-            *task.id(),
-            aggregation_job_id,
-            *repeated_private_extension_report.metadata().id(),
-            *repeated_private_extension_report.metadata().time(),
-            2,
-            None,
-            ReportAggregationState::Failed {
-                report_error: ReportError::InvalidMessage,
-            },
-        );
-    let want_repeated_public_private_extension_report_aggregation =
-        ReportAggregation::<VERIFY_KEY_LENGTH_PRIO3, Prio3Count>::new(
-            *task.id(),
-            aggregation_job_id,
-            *repeated_public_private_extension_report.metadata().id(),
-            *repeated_public_private_extension_report.metadata().time(),
-            3,
-            None,
-            ReportAggregationState::Failed {
-                report_error: ReportError::InvalidMessage,
-            },
-        );
-
-    let want_batch_aggregations = Vec::from([BatchAggregation::<
-        VERIFY_KEY_LENGTH_PRIO3,
-        TimeInterval,
-        Prio3Count,
-    >::new(
-        *task.id(),
-        batch_identifier,
-        (),
-        0,
-        Interval::minimal(time).unwrap(),
-        BatchAggregationState::Aggregating {
-            aggregate_share: Some(transcript.leader_output_share.clone().into()),
-            report_count: 1,
-            checksum: ReportIdChecksum::for_report_id(report.metadata().id()),
-            aggregation_jobs_created: 1,
-            aggregation_jobs_terminated: 1,
-        },
-    )]);
-
-    let (
-        got_aggregation_job,
-        got_report_aggregation,
-        got_repeated_public_extension_report_aggregation,
-        got_repeated_private_extension_report_aggregation,
-        got_repeated_public_private_extension_report_aggregation,
-        got_batch_aggregations,
-    ) = ds
-        .run_unnamed_tx(|tx| {
-            let vdaf = Arc::clone(&vdaf);
-            let task = task.clone();
-            let report_id = *report.metadata().id();
-            let repeated_public_extension_report_id =
-                *repeated_public_extension_report.metadata().id();
-            let repeated_private_extension_report_id =
-                *repeated_private_extension_report.metadata().id();
-            let repeated_public_private_extension_report_id =
-                *repeated_public_private_extension_report.metadata().id();
-
-            Box::pin(async move {
-                let aggregation_job = tx
-                    .get_aggregation_job::<VERIFY_KEY_LENGTH_PRIO3, TimeInterval, Prio3Count>(
-                        task.id(),
-                        &aggregation_job_id,
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let report_aggregation = tx
-                    .get_report_aggregation_by_report_id(
-                        vdaf.as_ref(),
-                        &Role::Leader,
-                        task.id(),
-                        &aggregation_job_id,
-                        &report_id,
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let repeated_public_extension_report_aggregation = tx
-                    .get_report_aggregation_by_report_id(
-                        vdaf.as_ref(),
-                        &Role::Leader,
-                        task.id(),
-                        &aggregation_job_id,
-                        &repeated_public_extension_report_id,
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let repeated_private_extension_report_aggregation = tx
-                    .get_report_aggregation_by_report_id(
-                        vdaf.as_ref(),
-                        &Role::Leader,
-                        task.id(),
-                        &aggregation_job_id,
-                        &repeated_private_extension_report_id,
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let repeated_public_private_extension_report_aggregation = tx
-                    .get_report_aggregation_by_report_id(
-                        vdaf.as_ref(),
-                        &Role::Leader,
-                        task.id(),
-                        &aggregation_job_id,
-                        &repeated_public_private_extension_report_id,
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let batch_aggregations = merge_batch_aggregations_by_batch(
-                    tx.get_batch_aggregations_for_task::<
-                        VERIFY_KEY_LENGTH_PRIO3,
-                        TimeInterval,
-                        Prio3Count,
-                    >(&vdaf, task.id())
-                        .await
-                        .unwrap(),
-                );
-
-                Ok((
-                    aggregation_job,
-                    report_aggregation,
-                    repeated_public_extension_report_aggregation,
-                    repeated_private_extension_report_aggregation,
-                    repeated_public_private_extension_report_aggregation,
-                    batch_aggregations,
-                ))
-            })
-        })
-        .await
-        .unwrap();
-
-    assert_eq!(want_aggregation_job, got_aggregation_job);
-    assert_eq!(want_report_aggregation, got_report_aggregation);
-    assert_eq!(
-        want_repeated_public_extension_report_aggregation,
-        got_repeated_public_extension_report_aggregation
-    );
-    assert_eq!(
-        want_repeated_private_extension_report_aggregation,
-        got_repeated_private_extension_report_aggregation
-    );
-    assert_eq!(
-        want_repeated_public_private_extension_report_aggregation,
-        got_repeated_public_private_extension_report_aggregation,
-    );
-    assert_eq!(want_batch_aggregations, got_batch_aggregations);
-
     assert_task_aggregation_counter(
-        &ds,
-        *task.id(),
+        &test_case.datastore,
+        *test_case.task.id(),
         TaskAggregationCounter::default().with_success(1),
     )
     .await;
@@ -945,270 +440,49 @@ async fn leader_sync_time_interval_aggregation_job_init_single_step() {
 
 #[tokio::test]
 async fn leader_sync_time_interval_aggregation_job_init_two_steps() {
-    // Setup: insert a client report and add it to a new aggregation job.
-    install_test_trace_subscriber();
-    initialize_rustls();
-    let mut server = mockito::Server::new_async().await;
-    let clock = MockClock::default();
-    let ephemeral_datastore = ephemeral_datastore().await;
-    let ds = Arc::new(ephemeral_datastore.datastore(clock.clone()).await);
-    ds.put_hpke_key().await.unwrap();
-    let vdaf = Arc::new(dummy::Vdaf::new(2));
+    let mut test_case = AggregationJobDriverTestCase::builder().build().await;
 
-    let task = TaskBuilder::new(
-        BatchMode::TimeInterval,
-        AggregationMode::Synchronous,
-        VdafInstance::Fake { rounds: 2 },
-    )
-    .with_helper_aggregator_endpoint(server.url().parse().unwrap())
-    .build();
-    let leader_task = task.leader_view().unwrap();
-
-    let time = clock.now().to_time(task.time_precision());
-    let batch_identifier = TimeInterval::to_batch_identifier(&(), &time).unwrap();
-    let report_metadata = ReportMetadata::new(random(), time, Vec::new());
-    let verify_key: VerifyKey<0> = task.vdaf_verify_key().unwrap();
-    let measurement = 13;
-    let aggregation_param = dummy::AggregationParam(7);
-
-    let transcript = run_vdaf(
-        vdaf.as_ref(),
-        task.id(),
-        verify_key.as_bytes(),
-        &aggregation_param,
-        report_metadata.id(),
-        &measurement,
-    );
-
-    let agg_auth_token = task.aggregator_auth_token();
-    let helper_hpke_keypair = HpkeKeypair::test();
-    let report = LeaderStoredReport::generate(
-        *task.id(),
-        task.task_configuration(),
-        report_metadata,
-        helper_hpke_keypair.config(),
-        Vec::new(),
-        &transcript,
-    );
-    let aggregation_job_id = random();
-
-    let lease = ds
-        .run_unnamed_tx(|tx| {
-            let (task, report, aggregation_param) =
-                (leader_task.clone(), report.clone(), aggregation_param);
-            Box::pin(async move {
-                tx.put_aggregator_task(&task).await.unwrap();
-                tx.put_client_report(&report).await.unwrap();
-                tx.scrub_client_report(report.task_id(), report.metadata().id())
-                    .await
-                    .unwrap();
-
-                tx.put_aggregation_job(&AggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
-                    *task.id(),
-                    aggregation_job_id,
-                    aggregation_param,
-                    (),
-                    Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                    AggregationJobState::Active,
-                    AggregationJobStep::from(0),
-                ))
-                .await
-                .unwrap();
-
-                tx.put_report_aggregation(
-                    &report.as_leader_init_report_aggregation(aggregation_job_id, 0),
-                )
-                .await
-                .unwrap();
-
-                tx.put_batch_aggregation(&BatchAggregation::<0, TimeInterval, dummy::Vdaf>::new(
-                    *task.id(),
-                    batch_identifier,
-                    aggregation_param,
-                    0,
-                    Interval::minimal(time).unwrap(),
-                    BatchAggregationState::Aggregating {
-                        aggregate_share: None,
-                        report_count: 0,
-                        checksum: ReportIdChecksum::default(),
-                        aggregation_jobs_created: 1,
-                        aggregation_jobs_terminated: 0,
-                    },
-                ))
-                .await
-                .unwrap();
-
-                Ok(tx
-                    .acquire_incomplete_aggregation_jobs(&StdDuration::from_secs(60), 1)
-                    .await
-                    .unwrap()
-                    .remove(0))
-            })
+    let mocked_aggregation_job_creation = test_case
+        .mocked_aggregation_job_creation(&AggregationJobResp {
+            verify_resps: Vec::from([VerifyResp::new(
+                *test_case.report_metadata.id(),
+                VerifyStepResult::Continue {
+                    message: test_case.transcript.helper_verify_transitions[0]
+                        .message()
+                        .unwrap()
+                        .clone(),
+                },
+            )]),
         })
-        .await
-        .unwrap();
-    assert_eq!(lease.leased().task_id(), task.id());
-    assert_eq!(
-        lease.leased().aggregation_job_datastore_id(),
-        &aggregation_job_id
-    );
-
-    // Setup: prepare mocked HTTP response. (first an error response, then a success)
-    // (This is fragile in that it expects the leader request to be deterministically encoded.
-    // It would be nicer to retrieve the request bytes from the mock, then do our own parsing &
-    // verification -- but mockito does not expose this functionality at time of writing.)
-    let leader_request = AggregationJobInitializeReq::new(
-        0,
-        aggregation_param.get_encoded().unwrap(),
-        Vec::new(),
-        Vec::from([VerifyInit::new(
-            ReportShare::new(
-                report.metadata().clone(),
-                report.public_share().get_encoded().unwrap(),
-                report.helper_encrypted_input_share().clone(),
-            ),
-            transcript.leader_verify_transitions[0]
-                .message()
-                .unwrap()
-                .clone(),
-        )]),
-    );
-    let helper_response = AggregationJobResp {
-        verify_resps: Vec::from([VerifyResp::new(
-            *report.metadata().id(),
-            VerifyStepResult::Continue {
-                message: transcript.helper_verify_transitions[0]
-                    .message()
-                    .unwrap()
-                    .clone(),
-            },
-        )]),
-    };
-    let mocked_aggregate_success = server
-        .mock(
-            "PUT",
-            task.aggregation_job_uri(&aggregation_job_id, None)
-                .unwrap()
-                .path(),
-        )
-        .match_authentication_token(agg_auth_token)
-        .match_header(
-            CONTENT_TYPE.as_str(),
-            AggregationJobInitializeReq::MEDIA_TYPE,
-        )
-        .match_body(leader_request.get_encoded().unwrap())
-        .with_status(201)
-        .with_header(CONTENT_TYPE.as_str(), AggregationJobResp::MEDIA_TYPE)
-        .with_body(helper_response.get_encoded().unwrap())
-        .create_async()
         .await;
 
-    // Run: create an aggregation job driver & try to step the aggregation we've created twice.
-    let aggregation_job_driver = AggregationJobDriver::new(
-        reqwest::Client::builder().build().unwrap(),
-        LimitedRetryer::new(0),
-        &noop_meter(),
-        BATCH_AGGREGATION_SHARD_COUNT,
-        TASK_AGGREGATION_COUNTER_SHARD_COUNT,
-        HpkeKeypairCache::DEFAULT_REFRESH_INTERVAL,
-        DEFAULT_ASYNC_POLL_INTERVAL,
-    );
-    aggregation_job_driver
-        .step_aggregation_job(
-            ds.clone(),
-            aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
-        )
-        .await
-        .unwrap();
-
-    // Verify.
-    mocked_aggregate_success.assert_async().await;
-
-    let want_aggregation_job = AggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
-        *task.id(),
-        aggregation_job_id,
-        aggregation_param,
-        (),
-        Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-        AggregationJobState::Active,
-        AggregationJobStep::from(1),
-    );
-    let want_report_aggregation = ReportAggregation::<0, dummy::Vdaf>::new(
-        *task.id(),
-        aggregation_job_id,
-        *report.metadata().id(),
-        *report.metadata().time(),
-        0,
-        None,
-        ReportAggregationState::LeaderContinue {
-            continuation: transcript.leader_verify_transitions[1]
-                .continuation
-                .clone()
-                .unwrap(),
-        },
-    );
-    let want_batch_aggregations =
-        Vec::from([BatchAggregation::<0, TimeInterval, dummy::Vdaf>::new(
-            *task.id(),
-            batch_identifier,
-            aggregation_param,
-            0,
-            Interval::minimal(time).unwrap(),
-            BatchAggregationState::Aggregating {
+    test_case
+        .step_driver_expecting_states::<TimeInterval>(
+            AggregationJobState::Active {
+                helper_aggregation_job_id: test_case.aggregation_job_dap_id,
+            },
+            AggregationJobStep::from(1),
+            &[ReportAggregationState::LeaderContinue {
+                continuation: test_case.transcript.leader_verify_transitions[1]
+                    .continuation
+                    .clone()
+                    .unwrap(),
+            }],
+            &[BatchAggregationState::Aggregating {
                 aggregate_share: None,
                 report_count: 0,
                 checksum: ReportIdChecksum::default(),
                 aggregation_jobs_created: 1,
                 aggregation_jobs_terminated: 0,
-            },
-        )]);
+            }],
+        )
+        .await;
 
-    let (got_aggregation_job, got_report_aggregation, got_batch_aggregations) = ds
-        .run_unnamed_tx(|tx| {
-            let (vdaf, task, report_id) =
-                (Arc::clone(&vdaf), task.clone(), *report.metadata().id());
-            Box::pin(async move {
-                let aggregation_job = tx
-                    .get_aggregation_job::<0, TimeInterval, dummy::Vdaf>(
-                        task.id(),
-                        &aggregation_job_id,
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let report_aggregation = tx
-                    .get_report_aggregation_by_report_id(
-                        vdaf.as_ref(),
-                        &Role::Leader,
-                        task.id(),
-                        &aggregation_job_id,
-                        &report_id,
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let batch_aggregations = merge_batch_aggregations_by_batch(
-                    tx.get_batch_aggregations_for_task::<0, TimeInterval, dummy::Vdaf>(
-                        &vdaf,
-                        task.id(),
-                    )
-                    .await
-                    .unwrap(),
-                );
-                Ok((aggregation_job, report_aggregation, batch_aggregations))
-            })
-        })
-        .await
-        .unwrap();
-
-    assert_eq!(want_aggregation_job, got_aggregation_job);
-    assert_eq!(want_report_aggregation, got_report_aggregation);
-    assert_eq!(want_batch_aggregations, got_batch_aggregations);
+    mocked_aggregation_job_creation.assert_async().await;
 
     assert_task_aggregation_counter(
-        &ds,
-        *task.id(),
+        &test_case.datastore,
+        *test_case.task.id(),
         TaskAggregationCounter::default().with_success(0),
     )
     .await;
@@ -1217,34 +491,45 @@ async fn leader_sync_time_interval_aggregation_job_init_two_steps() {
 #[tokio::test]
 async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collected() {
     // This is a regression test for https://github.com/divviup/janus/issues/2464.
-
     let time_precision_const = TimePrecision::from_seconds(10);
     let oldest_allowed_report_timestamp =
         Time::from_seconds_since_epoch(1000, &time_precision_const);
     let report_expiry_age = Duration::from_seconds(500, &time_precision_const);
-
-    // Setup: insert an "old" and "new" client report, and add them to a new aggregation job.
-    install_test_trace_subscriber();
-    initialize_rustls();
-    let mut server = mockito::Server::new_async().await;
     let clock = MockClock::new(
         oldest_allowed_report_timestamp.as_seconds_since_epoch(&time_precision_const),
     );
-    let ephemeral_datastore = ephemeral_datastore().await;
-    let ds = Arc::new(ephemeral_datastore.datastore(clock.clone()).await);
-    ds.put_hpke_key().await.unwrap();
-    let vdaf = Arc::new(Prio3::new_count(2).unwrap());
 
-    let task = TaskBuilder::new(
-        BatchMode::TimeInterval,
-        AggregationMode::Synchronous,
-        VdafInstance::Prio3Count,
-    )
-    .with_helper_aggregator_endpoint(server.url().parse().unwrap())
-    .with_report_expiry_age(Some(report_expiry_age))
-    .with_time_precision(time_precision_const)
-    .build();
-    let leader_task = task.leader_view().unwrap();
+    let mut test_case = AggregationJobDriverTestCase::builder()
+        .with_clock(clock.clone())
+        .with_basic_aggregation_job(false)
+        .with_vdaf_rounds(1)
+        .build_task(|task_builder| {
+            task_builder
+                .with_time_precision(time_precision_const)
+                .with_report_expiry_age(Some(report_expiry_age))
+        })
+        .build()
+        .await;
+
+    // Setup: insert an "old" and "new" client report, and add them to a new aggregation job.
+    // install_test_trace_subscriber();
+    // initialize_rustls();
+    // let mut server = mockito::Server::new_async().await;
+    // let ephemeral_datastore = ephemeral_datastore().await;
+    // let ds = Arc::new(ephemeral_datastore.datastore(clock.clone()).await);
+    // ds.put_hpke_key().await.unwrap();
+    // let vdaf = Arc::new(Prio3::new_count(2).unwrap());
+
+    // let task = TaskBuilder::new(
+    //     BatchMode::TimeInterval,
+    //     AggregationMode::Synchronous,
+    //     VdafInstance::Prio3Count,
+    // )
+    // .with_helper_aggregator_endpoint(server.url().parse().unwrap())
+    // .with_report_expiry_age(Some(report_expiry_age))
+    // .with_time_precision(time_precision_const)
+    // .build();
+    // let leader_task = task.leader_view().unwrap();
 
     let gc_eligible_time = oldest_allowed_report_timestamp
         .sub_timedelta(
@@ -1267,114 +552,108 @@ async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collec
     let gc_ineligible_report_metadata =
         ReportMetadata::new(random(), gc_ineligible_time, Vec::new());
 
-    let verify_key: VerifyKey<VERIFY_KEY_LENGTH_PRIO3> = task.vdaf_verify_key().unwrap();
-
     let gc_eligible_transcript = run_vdaf(
-        vdaf.as_ref(),
-        task.id(),
-        verify_key.as_bytes(),
-        &(),
+        &test_case.vdaf,
+        test_case.task.id(),
+        &test_case.task.vdaf_verify_key().unwrap().as_bytes(),
+        &test_case.aggregation_parameter,
         gc_eligible_report_metadata.id(),
-        &false,
+        &13,
     );
     let gc_ineligible_transcript = run_vdaf(
-        vdaf.as_ref(),
-        task.id(),
-        verify_key.as_bytes(),
-        &(),
+        &test_case.vdaf,
+        test_case.task.id(),
+        &test_case.task.vdaf_verify_key().unwrap().as_bytes(),
+        &test_case.aggregation_parameter,
         gc_ineligible_report_metadata.id(),
-        &false,
+        &13,
     );
 
-    let agg_auth_token = task.aggregator_auth_token();
     let helper_hpke_keypair = HpkeKeypair::test();
     let gc_eligible_report = LeaderStoredReport::generate(
-        *task.id(),
-        task.task_configuration(),
+        *test_case.task.id(),
+        test_case.task.task_configuration(),
         gc_eligible_report_metadata,
         helper_hpke_keypair.config(),
         Vec::new(),
         &gc_eligible_transcript,
     );
     let gc_ineligible_report = LeaderStoredReport::generate(
-        *task.id(),
-        task.task_configuration(),
+        *test_case.task.id(),
+        test_case.task.task_configuration(),
         gc_ineligible_report_metadata,
         helper_hpke_keypair.config(),
         Vec::new(),
         &gc_ineligible_transcript,
     );
 
-    let aggregation_job_id = random();
-
-    let lease = ds
+    let aggregation_job_datastore_id = test_case
+        .datastore
         .run_unnamed_tx(|tx| {
-            let leader_task = leader_task.clone();
+            let task_id = *test_case.task.id();
             let gc_eligible_report = gc_eligible_report.clone();
             let gc_ineligible_report = gc_ineligible_report.clone();
 
             Box::pin(async move {
-                tx.put_aggregator_task(&leader_task).await.unwrap();
-                tx.put_client_report(&gc_eligible_report).await.unwrap();
-                tx.put_client_report(&gc_ineligible_report).await.unwrap();
-                tx.scrub_client_report(
+                tx.put_scrubbed_report(
                     gc_eligible_report.task_id(),
                     gc_eligible_report.metadata().id(),
+                    gc_eligible_report.metadata().time(),
                 )
                 .await
                 .unwrap();
-                tx.scrub_client_report(
+                tx.put_scrubbed_report(
                     gc_ineligible_report.task_id(),
                     gc_ineligible_report.metadata().id(),
+                    gc_ineligible_report.metadata().time(),
                 )
                 .await
                 .unwrap();
 
-                tx.put_aggregation_job(&AggregationJob::<
-                    VERIFY_KEY_LENGTH_PRIO3,
-                    TimeInterval,
-                    Prio3Count,
-                >::new(
-                    *leader_task.id(),
-                    aggregation_job_id,
-                    (),
-                    (),
-                    Interval::new(
-                        gc_eligible_time,
-                        Duration::from_chrono(
-                            gc_ineligible_time
-                                .difference_as_time_delta(&gc_eligible_time, &time_precision_const)
-                                .unwrap()
-                                .round_up(&time_precision_const.to_chrono().unwrap())
-                                .unwrap(),
-                            &time_precision_const,
+                let aggregation_job_datastore_id = tx
+                    .put_aggregation_job(
+                        &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                            task_id,
+                            test_case.aggregation_parameter,
+                            (),
+                            Interval::new(
+                                gc_eligible_time,
+                                Duration::from_chrono(
+                                    gc_ineligible_time
+                                        .difference_as_time_delta(
+                                            &gc_eligible_time,
+                                            &time_precision_const,
+                                        )
+                                        .unwrap()
+                                        .round_up(&time_precision_const.to_chrono().unwrap())
+                                        .unwrap(),
+                                    &time_precision_const,
+                                ),
+                            )
+                            .unwrap(),
+                            AggregationJobState::LeaderInit,
+                            AggregationJobStep::from(0),
                         ),
                     )
-                    .unwrap(),
-                    AggregationJobState::Active,
-                    AggregationJobStep::from(0),
-                ))
-                .await
-                .unwrap();
+                    .await
+                    .unwrap();
                 tx.put_report_aggregation(
-                    &gc_eligible_report.as_leader_init_report_aggregation(aggregation_job_id, 0),
+                    &gc_eligible_report
+                        .as_leader_init_report_aggregation(aggregation_job_datastore_id, 0),
                 )
                 .await
                 .unwrap();
                 tx.put_report_aggregation(
-                    &gc_ineligible_report.as_leader_init_report_aggregation(aggregation_job_id, 1),
+                    &gc_ineligible_report
+                        .as_leader_init_report_aggregation(aggregation_job_datastore_id, 1),
                 )
                 .await
                 .unwrap();
 
-                tx.put_batch_aggregation(&BatchAggregation::<
-                    VERIFY_KEY_LENGTH_PRIO3,
-                    TimeInterval,
-                    Prio3Count,
-                >::new(
-                    *leader_task.id(),
+                tx.put_batch_aggregation(&BatchAggregation::<0, TimeInterval, dummy::Vdaf>::new(
+                    task_id,
                     gc_eligible_batch_identifier,
-                    (),
+                    test_case.aggregation_parameter,
                     0,
                     Interval::minimal(gc_eligible_time).unwrap(),
                     BatchAggregationState::Aggregating {
@@ -1387,14 +666,10 @@ async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collec
                 ))
                 .await
                 .unwrap();
-                tx.put_batch_aggregation(&BatchAggregation::<
-                    VERIFY_KEY_LENGTH_PRIO3,
-                    TimeInterval,
-                    Prio3Count,
-                >::new(
-                    *leader_task.id(),
+                tx.put_batch_aggregation(&BatchAggregation::<0, TimeInterval, dummy::Vdaf>::new(
+                    task_id,
                     gc_ineligible_batch_identifier,
-                    (),
+                    test_case.aggregation_parameter,
                     0,
                     Interval::minimal(gc_ineligible_time).unwrap(),
                     BatchAggregationState::Aggregating {
@@ -1408,231 +683,74 @@ async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collec
                 .await
                 .unwrap();
 
-                Ok(tx
-                    .acquire_incomplete_aggregation_jobs(&StdDuration::from_secs(60), 1)
-                    .await
-                    .unwrap()
-                    .remove(0))
+                Ok(aggregation_job_datastore_id)
             })
         })
         .await
         .unwrap();
-    assert_eq!(lease.leased().task_id(), task.id());
-    assert_eq!(
-        lease.leased().aggregation_job_datastore_id(),
-        &aggregation_job_id
-    );
+
+    test_case.aggregation_job_datastore_id = Some(aggregation_job_datastore_id);
 
     // Advance the clock to "enable" report expiry.
     clock.advance(report_expiry_age.to_chrono(&time_precision_const).unwrap());
 
     // Setup: prepare mocked HTTP response.
-    let leader_request = AggregationJobInitializeReq::new(
-        0,
-        ().get_encoded().unwrap(),
-        Vec::new(),
-        Vec::from([
-            VerifyInit::new(
-                ReportShare::new(
-                    gc_eligible_report.metadata().clone(),
-                    gc_eligible_report.public_share().get_encoded().unwrap(),
-                    gc_eligible_report.helper_encrypted_input_share().clone(),
+    let mocked_aggregation_job_creation = test_case
+        .mocked_aggregation_job_creation(&AggregationJobResp {
+            verify_resps: Vec::from([
+                VerifyResp::new(
+                    *gc_eligible_report.metadata().id(),
+                    VerifyStepResult::Continue {
+                        message: gc_eligible_transcript.helper_verify_transitions[0]
+                            .message()
+                            .unwrap()
+                            .clone(),
+                    },
                 ),
-                gc_eligible_transcript.leader_verify_transitions[0]
-                    .message()
-                    .unwrap()
-                    .clone(),
-            ),
-            VerifyInit::new(
-                ReportShare::new(
-                    gc_ineligible_report.metadata().clone(),
-                    gc_ineligible_report.public_share().get_encoded().unwrap(),
-                    gc_ineligible_report.helper_encrypted_input_share().clone(),
+                VerifyResp::new(
+                    *gc_ineligible_report.metadata().id(),
+                    VerifyStepResult::Continue {
+                        message: gc_ineligible_transcript.helper_verify_transitions[0]
+                            .message()
+                            .unwrap()
+                            .clone(),
+                    },
                 ),
-                gc_ineligible_transcript.leader_verify_transitions[0]
-                    .message()
-                    .unwrap()
-                    .clone(),
-            ),
-        ]),
-    );
-    let helper_response = AggregationJobResp {
-        verify_resps: Vec::from([
-            VerifyResp::new(
-                *gc_eligible_report.metadata().id(),
-                VerifyStepResult::Continue {
-                    message: gc_eligible_transcript.helper_verify_transitions[0]
-                        .message()
-                        .unwrap()
-                        .clone(),
-                },
-            ),
-            VerifyResp::new(
-                *gc_ineligible_report.metadata().id(),
-                VerifyStepResult::Continue {
-                    message: gc_ineligible_transcript.helper_verify_transitions[0]
-                        .message()
-                        .unwrap()
-                        .clone(),
-                },
-            ),
-        ]),
-    };
-    let mocked_aggregate_init = server
-        .mock(
-            "PUT",
-            task.aggregation_job_uri(&aggregation_job_id, None)
-                .unwrap()
-                .path(),
-        )
-        .match_authentication_token(agg_auth_token)
-        .match_header(
-            CONTENT_TYPE.as_str(),
-            AggregationJobInitializeReq::MEDIA_TYPE,
-        )
-        .match_body(leader_request.get_encoded().unwrap())
-        .with_status(201)
-        .with_header(CONTENT_TYPE.as_str(), AggregationJobResp::MEDIA_TYPE)
-        .with_body(helper_response.get_encoded().unwrap())
-        .create_async()
+            ]),
+        })
         .await;
 
-    // Run: create an aggregation job driver & try to step the aggregation we've created.
-    let aggregation_job_driver = AggregationJobDriver::new(
-        reqwest::Client::builder().build().unwrap(),
-        LimitedRetryer::new(0),
-        &noop_meter(),
-        BATCH_AGGREGATION_SHARD_COUNT,
-        TASK_AGGREGATION_COUNTER_SHARD_COUNT,
-        HpkeKeypairCache::DEFAULT_REFRESH_INTERVAL,
-        DEFAULT_ASYNC_POLL_INTERVAL,
-    );
-    aggregation_job_driver
-        .step_aggregation_job(
-            ds.clone(),
-            aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
-        )
-        .await
-        .unwrap();
-
-    // Verify.
-    mocked_aggregate_init.assert_async().await;
-
-    let want_aggregation_job =
-        AggregationJob::<VERIFY_KEY_LENGTH_PRIO3, TimeInterval, Prio3Count>::new(
-            *task.id(),
-            aggregation_job_id,
-            (),
-            (),
-            Interval::new(
-                gc_eligible_time,
-                Duration::from_chrono(
-                    gc_ineligible_time
-                        .difference_as_time_delta(&gc_eligible_time, task.time_precision())
-                        .unwrap()
-                        .round_up(&task.time_precision().to_chrono().unwrap())
-                        .unwrap(),
-                    task.time_precision(),
-                ),
-            )
-            .unwrap(),
-            AggregationJobState::Finished,
+    test_case
+        .step_driver_expecting_states::<TimeInterval>(
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(test_case.aggregation_job_dap_id),
+            },
             AggregationJobStep::from(1),
-        );
+            &[
+                ReportAggregationState::Finished,
+                ReportAggregationState::Finished,
+            ],
+            &[BatchAggregationState::Aggregating {
+                aggregate_share: Some(gc_ineligible_transcript.leader_output_share.clone().into()),
+                report_count: 1,
+                checksum: ReportIdChecksum::for_report_id(gc_ineligible_report.metadata().id()),
+                aggregation_jobs_created: 1,
+                aggregation_jobs_terminated: 1,
+            }],
+        )
+        .await;
 
-    let want_gc_eligible_report_aggregation =
-        ReportAggregation::<VERIFY_KEY_LENGTH_PRIO3, Prio3Count>::new(
-            *task.id(),
-            aggregation_job_id,
-            *gc_eligible_report.metadata().id(),
-            *gc_eligible_report.metadata().time(),
-            0,
-            None,
-            ReportAggregationState::Finished,
-        );
-    let want_ineligible_report_aggregation =
-        ReportAggregation::<VERIFY_KEY_LENGTH_PRIO3, Prio3Count>::new(
-            *task.id(),
-            aggregation_job_id,
-            *gc_ineligible_report.metadata().id(),
-            *gc_ineligible_report.metadata().time(),
-            1,
-            None,
-            ReportAggregationState::Finished,
-        );
-    let want_report_aggregations = Vec::from([
-        want_gc_eligible_report_aggregation,
-        want_ineligible_report_aggregation,
-    ]);
-    let want_batch_aggregations = Vec::from([BatchAggregation::<
-        VERIFY_KEY_LENGTH_PRIO3,
-        TimeInterval,
-        Prio3Count,
-    >::new(
-        *leader_task.id(),
-        gc_ineligible_batch_identifier,
-        (),
-        0,
-        Interval::minimal(gc_ineligible_time).unwrap(),
-        BatchAggregationState::Aggregating {
-            aggregate_share: Some(gc_ineligible_transcript.leader_output_share.clone().into()),
-            report_count: 1,
-            checksum: ReportIdChecksum::for_report_id(gc_ineligible_report.metadata().id()),
-            aggregation_jobs_created: 1,
-            aggregation_jobs_terminated: 1,
-        },
-    )]);
-
-    let (got_aggregation_job, got_report_aggregations, got_batch_aggregations) = ds
-        .run_unnamed_tx(|tx| {
-            let vdaf = Arc::clone(&vdaf);
-            let task = task.clone();
-            Box::pin(async move {
-                let aggregation_job = tx
-                    .get_aggregation_job::<VERIFY_KEY_LENGTH_PRIO3, TimeInterval, Prio3Count>(
-                        task.id(),
-                        &aggregation_job_id,
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let report_aggregations = tx
-                    .get_report_aggregations_for_aggregation_job(
-                        vdaf.as_ref(),
-                        &Role::Leader,
-                        task.id(),
-                        &aggregation_job_id,
-                    )
-                    .await
-                    .unwrap();
-                let batch_aggregations = merge_batch_aggregations_by_batch(
-                    tx.get_batch_aggregations_for_task::<
-                        VERIFY_KEY_LENGTH_PRIO3,
-                        TimeInterval,
-                        Prio3Count,
-                    >(&vdaf, task.id())
-                        .await
-                        .unwrap(),
-                );
-                Ok((aggregation_job, report_aggregations, batch_aggregations))
-            })
-        })
-        .await
-        .unwrap();
-
-    assert_eq!(want_aggregation_job, got_aggregation_job);
-    assert_eq!(want_report_aggregations, got_report_aggregations);
-    assert_eq!(want_batch_aggregations, got_batch_aggregations);
+    mocked_aggregation_job_creation.assert_async().await;
 
     assert_task_aggregation_counter(
-        &ds,
-        *task.id(),
+        &test_case.datastore,
+        *test_case.task.id(),
         TaskAggregationCounter::default().with_success(2),
     )
     .await;
 }
 
+/*
 #[tokio::test]
 async fn leader_sync_leader_selected_aggregation_job_init_single_step() {
     // Setup: insert a client report and add it to a new aggregation job.
@@ -2879,7 +1997,7 @@ async fn leader_async_aggregation_job_init_to_pending() {
         .build()
         .await;
 
-    let mocked_aggregate_request = test_case
+    let mocked_aggregation_job_init_request = test_case
         .mock_server
         .mock(
             "POST",
@@ -2898,45 +2016,34 @@ async fn leader_async_aggregation_job_init_to_pending() {
         .with_status(200)
         .with_aggregation_job_location(
             *test_case.task.id(),
-            test_case.aggregation_job_init_req.derive_id().unwrap(),
+            test_case.aggregation_job_dap_id,
             AggregationJobStep::from(0),
         )
         .create_async()
         .await;
 
-    let (got_aggregation_job, got_report_aggregation, got_batch_aggregations) =
-        test_case.step_driver::<TimeInterval>().await;
+    test_case
+        .step_driver_expecting_states::<TimeInterval>(
+            AggregationJobState::Active {
+                helper_aggregation_job_id: test_case.aggregation_job_dap_id,
+            },
+            AggregationJobStep::from(0),
+            &[ReportAggregationState::LeaderPollInit {
+                verify_state: test_case.transcript.leader_verify_transitions[0]
+                    .verify_state()
+                    .clone(),
+            }],
+            &[BatchAggregationState::Aggregating {
+                aggregate_share: None,
+                report_count: 0,
+                checksum: ReportIdChecksum::default(),
+                aggregation_jobs_created: 1,
+                aggregation_jobs_terminated: 0,
+            }],
+        )
+        .await;
 
-    mocked_aggregate_request.assert_async().await;
-
-    assert_eq!(
-        got_aggregation_job.state(),
-        &AggregationJobState::Active {
-            helper_aggregation_job_id: test_case.aggregation_job_init_req.derive_id().unwrap(),
-        }
-    );
-    assert_eq!(got_aggregation_job.step(), AggregationJobStep::from(0));
-
-    assert_eq!(
-        got_report_aggregation.state(),
-        &ReportAggregationState::LeaderPollInit {
-            verify_state: test_case.transcript.leader_verify_transitions[0]
-                .verify_state()
-                .clone(),
-        }
-    );
-
-    assert_eq!(got_batch_aggregations.len(), 1);
-    assert_eq!(
-        got_batch_aggregations[0].state(),
-        &BatchAggregationState::Aggregating {
-            aggregate_share: None,
-            report_count: 0,
-            checksum: ReportIdChecksum::default(),
-            aggregation_jobs_created: 1,
-            aggregation_jobs_terminated: 0,
-        }
-    );
+    mocked_aggregation_job_init_request.assert_async().await;
 
     assert_task_aggregation_counter(
         &test_case.datastore,
@@ -2950,7 +2057,7 @@ async fn leader_async_aggregation_job_init_to_pending() {
 async fn leader_async_aggregation_job_init_to_pending_two_step() {
     let mut test_case = AggregationJobDriverTestCase::builder().build().await;
 
-    let mocked_aggregate_request = test_case
+    let mocked_aggregation_job_init_request = test_case
         .mock_server
         .mock(
             "POST",
@@ -2975,39 +2082,28 @@ async fn leader_async_aggregation_job_init_to_pending_two_step() {
         .create_async()
         .await;
 
-    let (got_aggregation_job, got_report_aggregation, got_batch_aggregations) =
-        test_case.step_driver::<TimeInterval>().await;
+    test_case
+        .step_driver_expecting_states::<TimeInterval>(
+            AggregationJobState::Active {
+                helper_aggregation_job_id: test_case.aggregation_job_init_req.derive_id().unwrap(),
+            },
+            AggregationJobStep::from(0),
+            &[ReportAggregationState::LeaderPollInit {
+                verify_state: test_case.transcript.leader_verify_transitions[0]
+                    .verify_state()
+                    .clone(),
+            }],
+            &[BatchAggregationState::Aggregating {
+                aggregate_share: None,
+                report_count: 0,
+                checksum: ReportIdChecksum::default(),
+                aggregation_jobs_created: 1,
+                aggregation_jobs_terminated: 0,
+            }],
+        )
+        .await;
 
-    mocked_aggregate_request.assert_async().await;
-
-    assert_eq!(
-        got_aggregation_job.state(),
-        &AggregationJobState::Active {
-            helper_aggregation_job_id: test_case.aggregation_job_init_req.derive_id().unwrap(),
-        }
-    );
-    assert_eq!(got_aggregation_job.step(), AggregationJobStep::from(0));
-
-    assert_eq!(
-        got_report_aggregation.state(),
-        &ReportAggregationState::LeaderPollInit {
-            verify_state: test_case.transcript.leader_verify_transitions[0]
-                .verify_state()
-                .clone(),
-        }
-    );
-
-    assert_eq!(got_batch_aggregations.len(), 1);
-    assert_eq!(
-        got_batch_aggregations[0].state(),
-        &BatchAggregationState::Aggregating {
-            aggregate_share: None,
-            report_count: 0,
-            checksum: ReportIdChecksum::default(),
-            aggregation_jobs_created: 1,
-            aggregation_jobs_terminated: 0,
-        }
-    );
+    mocked_aggregation_job_init_request.assert_async().await;
 
     assert_task_aggregation_counter(
         &test_case.datastore,

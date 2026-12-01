@@ -1332,7 +1332,6 @@ async fn end_to_end() {
     let (aggregation_job_id, step) = response
         .headers()
         .aggregation_job_id_from_location(test.task_id)
-        .unwrap()
         .unwrap();
     assert_eq!(
         response.headers().get("content-type").unwrap(),
