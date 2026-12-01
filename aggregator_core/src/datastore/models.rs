@@ -1979,12 +1979,12 @@ pub enum BatchAggregationState<const SEED_SIZE: usize, A: AsyncAggregator<SEED_S
     Aggregating {
         /// The aggregate over all the input shares that have been verified so far by this
         /// aggregator. Will only be None if there are no reports.
-        #[educe(Debug(ignore))]
+        //#[educe(Debug(ignore))]
         aggregate_share: Option<A::AggregateShare>,
         /// The number of reports currently included in this aggregate share.
         report_count: u64,
         /// Checksum over the aggregated report shares.
-        #[educe(Debug(ignore))]
+        //#[educe(Debug(ignore))]
         checksum: ReportIdChecksum,
         /// The number of aggregation jobs that have been created for this batch.
         aggregation_jobs_created: u64,
