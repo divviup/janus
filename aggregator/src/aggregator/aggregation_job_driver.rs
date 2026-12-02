@@ -878,7 +878,7 @@ where
             &self.http_client,
             self.backoff.build(),
             Method::POST,
-            task.aggregation_job_uri(aggregation_job_dap_id, Some(aggregation_job.step()))?,
+            task.aggregation_job_uri(aggregation_job_dap_id, None)?,
             AGGREGATION_JOB_ROUTE,
             Some(RequestBody {
                 content_type: AggregationJobContinueReq::MEDIA_TYPE,
