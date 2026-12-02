@@ -1971,7 +1971,7 @@ async fn roundtrip_aggregation_job(ephemeral_datastore: EphemeralDatastore) {
             dummy::AggregationParam(24),
             batch_id,
             Interval::minimal(Time::from_seconds_since_epoch(2300, task.time_precision())).unwrap(),
-            helper_aggregation_job.state().clone(),
+            *helper_aggregation_job.state(),
             AggregationJobStep::from(0),
         );
     ds.run_unnamed_tx(|tx| {
@@ -4441,6 +4441,7 @@ struct CollectionJobTestCase<B: BatchMode> {
 }
 
 #[derive(Clone)]
+#[allow(clippy::type_complexity)]
 struct CollectionJobAcquireTestCase<B: CollectableBatchMode> {
     task_ids: Vec<TaskId>,
     batch_mode: task::BatchMode,
