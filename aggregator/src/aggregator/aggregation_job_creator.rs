@@ -856,7 +856,6 @@ impl AggregationJobCreator {
 #[cfg(test)]
 mod tests {
     use std::{
-        any::TypeId,
         collections::{HashMap, HashSet},
         iter,
         sync::Arc,
@@ -2992,7 +2991,6 @@ mod tests {
                 batch_1_reports.clone(),
                 batch_2_reports.clone(),
             );
-            let vdaf = vdaf.clone();
             Box::pin(async move {
                 tx.put_aggregator_task(&task).await.unwrap();
                 for report in batch_1_reports {

@@ -1,11 +1,8 @@
 use std::{sync::Arc, time::Duration as StdDuration};
 
-use assert_matches::assert_matches;
-use chrono::TimeDelta;
-use futures::future::join_all;
-use http::{StatusCode, header::CONTENT_TYPE};
+use http::header::CONTENT_TYPE;
 use janus_aggregator_core::{
-    batch_mode::{AccumulableBatchMode, CollectableBatchMode},
+    batch_mode::AccumulableBatchMode,
     datastore::{
         Datastore,
         models::{
@@ -13,48 +10,29 @@ use janus_aggregator_core::{
             BatchAggregation, BatchAggregationState, LeaderStoredReport, Lease, ReportAggregation,
             ReportAggregationState, UnwrittenAggregationJob, merge_batch_aggregations_by_batch,
         },
-        task_counters::TaskAggregationCounter,
         test_util::{EphemeralDatastore, ephemeral_datastore},
     },
-    task::{
-        AggregationMode, AggregatorTask, BatchMode, VerifyKey,
-        test_util::{Task, TaskBuilder},
-    },
+    task::{AggregationMode, AggregatorTask, BatchMode, VerifyKey, test_util::TaskBuilder},
     test_util::noop_meter,
 };
 use janus_core::{
-    Runtime,
-    hpke::HpkeKeypair,
     http::test_util::MockExt,
     initialize_rustls,
-    messages::DeriveId,
-    report_id::ReportIdChecksumExt,
     retries::{ExponentialWithTotalDelayBuilder, test_util::LimitedRetryer},
-    test_util::{
-        VdafTranscript, install_test_trace_subscriber, run_vdaf, runtime::TestRuntimeManager,
-    },
-    time::{Clock, DateTimeExt, MockClock, TimeDeltaExt, TimeExt},
-    vdaf::{VERIFY_KEY_LENGTH_PRIO3, VdafInstance},
+    test_util::{VdafTranscript, install_test_trace_subscriber, run_vdaf},
+    time::{Clock, DateTimeExt, MockClock},
+    vdaf::VdafInstance,
 };
 use janus_messages::{
     AggregationJobContinueReq, AggregationJobExtension, AggregationJobId,
-    AggregationJobInitializeReq, AggregationJobResp, AggregationJobStep, BatchId, Duration,
-    Extension, ExtensionType, Interval, MediaType, ReportError, ReportId, ReportIdChecksum,
-    ReportMetadata, ReportShare, Role, Time, TimePrecision, VerifyContinue, VerifyInit, VerifyResp,
-    VerifyStepResult,
+    AggregationJobInitializeReq, AggregationJobResp, AggregationJobStep, BatchId, Interval,
+    MediaType, ReportIdChecksum, ReportMetadata, ReportShare, Role, Time, VerifyContinue,
+    VerifyInit, VerifyResp,
     batch_mode::{BatchMode as BatchModeTrait, LeaderSelected, TimeInterval},
-    problem_type::DapProblemType,
 };
-use mockito::{Matcher, Mock, ServerGuard};
-use prio::{
-    codec::Encode,
-    vdaf::{
-        Aggregator, dummy,
-        prio3::{Prio3, Prio3Count},
-    },
-};
+use mockito::{Mock, ServerGuard};
+use prio::{codec::Encode, vdaf::dummy};
 use rand::random;
-use tokio::time::timeout;
 
 use crate::{
     aggregator::{
@@ -62,10 +40,9 @@ use crate::{
         aggregation_job_driver::AggregationJobDriver,
         test_util::{
             BATCH_AGGREGATION_SHARD_COUNT, TASK_AGGREGATION_COUNTER_SHARD_COUNT,
-            assert_task_aggregation_counter, generate_helper_report_share,
+            generate_helper_report_share,
         },
     },
-    binary_utils::{Stopper, job_driver::JobDriver},
     cache::HpkeKeypairCache,
 };
 
