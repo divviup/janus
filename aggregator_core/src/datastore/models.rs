@@ -34,7 +34,7 @@ use prio::{
     topology::ping_pong::PingPongContinuation,
     vdaf::Aggregatable,
 };
-use rand::{RngExt, distr::StandardUniform, prelude::Distribution};
+use rand::{Rng, RngExt, distr::StandardUniform, prelude::Distribution};
 use serde::{Deserialize, Serialize};
 
 use crate::{AsyncAggregator, datastore::Error, task};
@@ -168,7 +168,7 @@ impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>> LeaderStoredReport<S
     #[cfg(feature = "test-util")]
     pub fn as_leader_init_report_aggregation(
         &self,
-        aggregation_job_id: AggregationJobId,
+        aggregation_job_id: AggregationJobDatastoreId,
         ord: u64,
     ) -> ReportAggregation<SEED_SIZE, A> {
         ReportAggregation::new(
@@ -360,14 +360,162 @@ impl AggregatorRole {
     }
 }
 
-/// AggregationJob represents an aggregation job from the DAP specification.
+/// Unique identifier for an aggregation job.
+///
+/// This is not to be confused with a DAP [`AggregationJobId`], the protocol-level identifier for
+/// jobs. Janus uses this identifier to refer to aggregation jobs because until the helper assigns a
+/// DAP job ID, the leader doesn't know what value to use.
+///
+/// The wrapped value is an `i64` because it is the primary key value of the aggregation jobs table,
+/// which is a PostgreSQL `BIGINT`, which is represented in Rust as `i64` ([1]).
+///
+/// [1]: https://docs.rs/postgres-types/latest/postgres_types/trait.FromSql.html
+#[derive(Copy, Clone, Hash, PartialEq, Eq, PartialOrd, Ord, FromSql, ToSql)]
+#[postgres(transparent)]
+pub struct AggregationJobDatastoreId(i64);
+
+impl AggregationJobDatastoreId {
+    /// Fake datastore ID suitable for use in tests where the value doesn't matter.
+    #[cfg(feature = "test-util")]
+    pub const TEST: Self = Self(0);
+
+    /// Increment this value, returning the previous value.
+    pub fn increment(&mut self) -> Self {
+        let prev = *self;
+        self.0 += 1;
+
+        prev
+    }
+}
+
+impl From<i64> for AggregationJobDatastoreId {
+    fn from(value: i64) -> Self {
+        Self(value)
+    }
+}
+
+impl Display for AggregationJobDatastoreId {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl Debug for AggregationJobDatastoreId {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AggregationJobDatastoreId({})", self.0)
+    }
+}
+
+impl Distribution<AggregationJobDatastoreId> for StandardUniform {
+    fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> AggregationJobDatastoreId {
+        AggregationJobDatastoreId(rng.random())
+    }
+}
+
+/// An aggregation job not yet written to the `aggregation_jobs` table.
+///
+/// This value has no [`AggregationJobDatastoreId`] assigned to it.
+pub type UnwrittenAggregationJob<const SEED_SIZE: usize, B, A> =
+    AggregationJobBase<SEED_SIZE, B, A, ()>;
+
+impl<const SEED_SIZE: usize, B, A> UnwrittenAggregationJob<SEED_SIZE, B, A>
+where
+    B: BatchMode,
+    A: AsyncAggregator<SEED_SIZE>,
+{
+    pub fn new(
+        task_id: TaskId,
+        aggregation_parameter: A::AggregationParam,
+        batch_id: B::PartialBatchIdentifier,
+        client_timestamp_interval: Interval,
+        state: AggregationJobState,
+        step: AggregationJobStep,
+    ) -> Self {
+        Self {
+            datastore_id: (),
+            task_id,
+            aggregation_parameter,
+            batch_id,
+            client_timestamp_interval,
+            state,
+            step,
+            last_request_hash: None,
+        }
+    }
+
+    /// Upgrade an unwritten job with a `datastore_id`.
+    pub fn into_job(
+        self,
+        datastore_id: AggregationJobDatastoreId,
+    ) -> AggregationJob<SEED_SIZE, B, A> {
+        AggregationJob {
+            datastore_id,
+            task_id: self.task_id,
+            aggregation_parameter: self.aggregation_parameter,
+            batch_id: self.batch_id,
+            client_timestamp_interval: self.client_timestamp_interval,
+            state: self.state,
+            step: self.step,
+            last_request_hash: self.last_request_hash,
+        }
+    }
+}
+
+/// A row in the `aggregation_jobs` table.
+///
+/// This row has been written to the datastore and assigned an [`AggregationJobDatastoreId`].
+pub type AggregationJob<const SEED_SIZE: usize, B, A> =
+    AggregationJobBase<SEED_SIZE, B, A, AggregationJobDatastoreId>;
+
+impl<const SEED_SIZE: usize, B, A> AggregationJob<SEED_SIZE, B, A>
+where
+    B: BatchMode,
+    A: AsyncAggregator<SEED_SIZE>,
+{
+    /// Creates a new [`AggregationJob`].
+    ///
+    /// `datastore_id` will generally be the primary key value assigned by PostgreSQL when inserting
+    /// into the `aggregation_jobs` table
+    pub fn new(
+        datastore_id: AggregationJobDatastoreId,
+        task_id: TaskId,
+        aggregation_parameter: A::AggregationParam,
+        batch_id: B::PartialBatchIdentifier,
+        client_timestamp_interval: Interval,
+        state: AggregationJobState,
+        step: AggregationJobStep,
+    ) -> Self {
+        Self {
+            datastore_id,
+            task_id,
+            aggregation_parameter,
+            batch_id,
+            client_timestamp_interval,
+            state,
+            step,
+            last_request_hash: None,
+        }
+    }
+}
+
+/// AggregationJob represents a row in the `aggregation_jobs` table.
+///
+/// This mostly corresponds to a DAP aggregation job.
 #[derive(Clone, Educe)]
 #[educe(Debug, PartialEq, Eq)]
-pub struct AggregationJob<const SEED_SIZE: usize, B: BatchMode, A: AsyncAggregator<SEED_SIZE>> {
+pub struct AggregationJobBase<
+    const SEED_SIZE: usize,
+    B: BatchMode,
+    A: AsyncAggregator<SEED_SIZE>,
+    D: Copy + Debug,
+> {
+    /// Unique identifier for the job.
+    ///
+    /// Not to be confused with the DAP [`AggregationJobId`], which may be obtained using
+    /// [`Self::aggregation_job_id`].
+    datastore_id: D,
     /// The ID of the task this aggregation job belongs to.
     task_id: TaskId,
-    /// The ID of this aggregation job.
-    aggregation_job_id: AggregationJobId,
     /// The aggregation parameter this job is run with.
     #[educe(Debug(ignore))]
     aggregation_parameter: A::AggregationParam,
@@ -386,28 +534,19 @@ pub struct AggregationJob<const SEED_SIZE: usize, B: BatchMode, A: AsyncAggregat
     last_request_hash: Option<[u8; 32]>,
 }
 
-impl<const SEED_SIZE: usize, B: BatchMode, A: AsyncAggregator<SEED_SIZE>>
-    AggregationJob<SEED_SIZE, B, A>
+impl<const SEED_SIZE: usize, B: BatchMode, A: AsyncAggregator<SEED_SIZE>, D: Copy + Debug>
+    AggregationJobBase<SEED_SIZE, B, A, D>
 {
-    /// Creates a new [`AggregationJob`].
-    pub fn new(
-        task_id: TaskId,
-        aggregation_job_id: AggregationJobId,
-        aggregation_parameter: A::AggregationParam,
-        batch_id: B::PartialBatchIdentifier,
-        client_timestamp_interval: Interval,
-        state: AggregationJobState,
-        step: AggregationJobStep,
-    ) -> Self {
+    /// The datastore ID of the job.
+    pub fn datastore_id(&self) -> D {
+        self.datastore_id
+    }
+
+    /// Set the datastore ID of the job.
+    pub fn with_datastore_id(self, datastore_id: D) -> Self {
         Self {
-            task_id,
-            aggregation_job_id,
-            aggregation_parameter,
-            batch_id,
-            client_timestamp_interval,
-            state,
-            step,
-            last_request_hash: None,
+            datastore_id,
+            ..self
         }
     }
 
@@ -416,9 +555,15 @@ impl<const SEED_SIZE: usize, B: BatchMode, A: AsyncAggregator<SEED_SIZE>>
         &self.task_id
     }
 
-    /// Returns the aggregation job ID associated with this aggregation job.
-    pub fn id(&self) -> &AggregationJobId {
-        &self.aggregation_job_id
+    /// The DAP aggregation job ID, if any, of this job.
+    pub fn dap_id(&self) -> Option<&AggregationJobId> {
+        self.state.aggregation_job_id()
+    }
+
+    /// The DAP aggregation job ID, if any, of this job, in a form implementing `ToSql` and
+    /// `FromSql`.
+    pub fn dap_id_bytes(&self) -> Option<&[u8; AggregationJobId::LEN]> {
+        self.state.aggregation_job_id_bytes()
     }
 
     /// Returns the aggregation parameter associated with this aggregation job.
@@ -457,7 +602,11 @@ impl<const SEED_SIZE: usize, B: BatchMode, A: AsyncAggregator<SEED_SIZE>>
     /// Returns a new [`AggregationJob`] corresponding to this aggregation job updated to have
     /// the given state.
     pub fn with_state(self, state: AggregationJobState) -> Self {
-        AggregationJob { state, ..self }
+        Self { state, ..self }
+    }
+
+    pub fn set_state(&mut self, state: AggregationJobState) {
+        self.state = state;
     }
 
     /// Returns the step the aggregation job is on.
@@ -488,8 +637,8 @@ impl<const SEED_SIZE: usize, B: BatchMode, A: AsyncAggregator<SEED_SIZE>>
     }
 }
 
-impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>>
-    AggregationJob<SEED_SIZE, LeaderSelected, A>
+impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>, D: Copy + Debug>
+    AggregationJobBase<SEED_SIZE, LeaderSelected, A, D>
 {
     /// Gets the batch ID associated with this aggregation job.
     pub fn batch_id(&self) -> &BatchId {
@@ -500,39 +649,198 @@ impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>>
 /// AggregationJobState represents the internal operational state of an aggregation job. This
 /// corresponds to the AGGREGATION_JOB_STATE enum in the schema.
 ///
-/// These are implementation-specific states used for Janus's internal state management.
-/// DAP §4.6 [dap-16] defines aggregation job completion in terms of individual
-/// report verification states (Continued, FinishedWithOutbound, Finished, Rejected), not job-level
-/// states. This enum provides operational states for managing the lifecycle of aggregation
-/// jobs within Janus.
-#[derive(Copy, Clone, Debug, Hash, PartialEq, Eq, ToSql, FromSql)]
-#[postgres(name = "aggregation_job_state")]
+/// These are implementation-specific states used for Janus's internal state management. DAP §4.5
+/// [dap-20] defines aggregation job completion in terms of individual report verification states
+/// (Continued, FinishedWithOutbound, Finished, Rejected), not job-level states. This enum provides
+/// operational states for managing the lifecycle of aggregation jobs within Janus.
+#[derive(Copy, Clone, Debug, Hash, PartialEq, Eq)]
 pub enum AggregationJobState {
-    /// Job is ready for the aggregation job driver to drive. Corresponds to the
-    /// initialization phase in DAP (§4.6.2 [dap-16]).
-    #[postgres(name = "ACTIVE")]
-    Active,
-    /// Helper has completed processing one request and is waiting for the Leader's next
-    /// request. Represents the interval between aggregation rounds in DAP's continuation
-    /// phase (§4.6.3 [dap-16]). The Helper has sent an AggregationJobResp but some reports
-    /// remain in the Continued state awaiting the next AggregationJobContinueReq.
-    #[postgres(name = "AWAITING_REQUEST")]
-    AwaitingRequest,
-    /// All report aggregations have reached a terminal state (Finished or Failed), completing
-    /// the aggregation job lifecycle (§4.6 [dap-16]). Output shares have been committed to
-    /// batch buckets for collection. This is a terminal state indicating normal completion.
-    #[postgres(name = "FINISHED")]
-    Finished,
-    /// Job processing encountered an unrecoverable error and was explicitly abandoned. This is
-    /// an implementation-specific terminal state used for operational issues beyond DAP's
+    /// Job has been scheduled and is ready for the aggregation job driver to initialize.
+    ///
+    /// Corresponds to the leader initialization phase in DAP (§4.5.3.1 [dap-20]). The aggregation
+    /// job ID is not yet known by leaders in this state because the helper has not assigned it, but
+    /// will always be set for the helper.
+    ///
+    /// This state can only be entered by the leader.
+    LeaderInit,
+    /// Job has been scheduled and is ready for the aggregation job driver to drive.
+    ///
+    /// Jobs in this state still need at least one round of preparation. The aggregation job ID has
+    /// been assigned by the helper and is known to this party.
+    ///
+    /// Corresponds to the leader continuation, helper initialization or helper continuation phases
+    /// in DAP (resp. §4.5.4.1, §4.5.3.2, §4.5.4.2 [dap-20]). The aggregation
+    ///
+    /// Both leaders and helpers can enter this state.
+    Active {
+        helper_aggregation_job_id: AggregationJobId,
+    },
+    /// Helper has completed processing one request and is waiting for the Leader's next request.
+    ///
+    /// Represents the interval between aggregation rounds in DAP's continuation phase (§4.5.4
+    /// [dap-20]). The Helper has sent an AggregationJobResp but some reports remain in the
+    /// Continued state awaiting the next AggregationJobContinueReq.
+    ///
+    /// This state can only be entered by helpers.
+    AwaitingRequest {
+        helper_aggregation_job_id: AggregationJobId,
+    },
+    /// All report aggregations have reached a terminal state (Finished or Failed), completing the
+    /// aggregation job lifecycle (§4.5 [dap-20]). Output shares have been committed to batch
+    /// buckets for collection. This is a terminal state indicating normal completion.
+    ///
+    /// The aggregation job ID is not known if it failed early enough in its lifecycle, that is,
+    /// if it failed in the leader before the helper could choose a job ID.
+    ///
+    /// Both leaders and helpers can enter this state.
+    Finished {
+        helper_aggregation_job_id: Option<AggregationJobId>,
+    },
+    /// Job processing encountered an unrecoverable error and was explicitly abandoned.
+    ///
+    /// This is an implementation-specific terminal state used for operational issues beyond DAP's
     /// protocol-level error handling (e.g., excessive lease contention, resource exhaustion).
     /// Unlike Finished, this indicates the job did not complete the DAP aggregation lifecycle
     /// normally.
+    ///
+    /// The aggregation job ID is not known if the job was abandoned early enough in its lifecycle,
+    /// that is, if the leader abandoned it before the helper could choose a job ID.
+    ///
+    /// Leaders and helpers processing aggregation jobs asynchronusly can enter this state.
+    Abandoned {
+        helper_aggregation_job_id: Option<AggregationJobId>,
+    },
+    /// Job has been marked for deletion, by using the HTTP DELETE endpoint.
+    ///
+    /// The job should not be processed further. This is a terminal state used during cleanup.
+    ///
+    /// Only helpers can enter this state.
+    Deleted {
+        helper_aggregation_job_id: AggregationJobId,
+    },
+}
+
+impl AggregationJobState {
+    pub(super) fn new(
+        code: AggregationJobStateCode,
+        helper_aggregation_job_id: Option<AggregationJobId>,
+    ) -> Result<Self, Error> {
+        match (code, helper_aggregation_job_id) {
+            (AggregationJobStateCode::LeaderInit, None) => Ok(Self::LeaderInit),
+            (AggregationJobStateCode::Active, Some(helper_aggregation_job_id)) => {
+                Ok(Self::Active {
+                    helper_aggregation_job_id,
+                })
+            }
+            (AggregationJobStateCode::AwaitingRequest, Some(helper_aggregation_job_id)) => {
+                Ok(Self::AwaitingRequest {
+                    helper_aggregation_job_id,
+                })
+            }
+            (AggregationJobStateCode::Finished, helper_aggregation_job_id) => Ok(Self::Finished {
+                helper_aggregation_job_id,
+            }),
+            (AggregationJobStateCode::Abandoned, helper_aggregation_job_id) => {
+                Ok(Self::Abandoned {
+                    helper_aggregation_job_id,
+                })
+            }
+            (AggregationJobStateCode::Deleted, Some(helper_aggregation_job_id)) => {
+                Ok(Self::Deleted {
+                    helper_aggregation_job_id,
+                })
+            }
+            _ => Err(Error::DbState(format!(
+                "state is {code:?} but helper_aggregation_job_id is {helper_aggregation_job_id:?}"
+            ))),
+        }
+    }
+
+    /// The [`AggregationJobStateCode`] corresponding to this state.
+    pub(super) fn code(&self) -> AggregationJobStateCode {
+        match self {
+            Self::LeaderInit => AggregationJobStateCode::LeaderInit,
+            Self::Active { .. } => AggregationJobStateCode::Active,
+            Self::AwaitingRequest { .. } => AggregationJobStateCode::AwaitingRequest,
+            Self::Finished { .. } => AggregationJobStateCode::Finished,
+            Self::Abandoned { .. } => AggregationJobStateCode::Abandoned,
+            Self::Deleted { .. } => AggregationJobStateCode::Deleted,
+        }
+    }
+
+    /// The DAP aggregation job ID, if any, of this job.
+    pub(super) fn aggregation_job_id(&self) -> Option<&AggregationJobId> {
+        match self {
+            Self::LeaderInit => None,
+            Self::Abandoned {
+                helper_aggregation_job_id,
+            }
+            | Self::Finished {
+                helper_aggregation_job_id,
+            } => helper_aggregation_job_id.as_ref(),
+            Self::Active {
+                helper_aggregation_job_id,
+            }
+            | Self::AwaitingRequest {
+                helper_aggregation_job_id,
+            }
+            | Self::Deleted {
+                helper_aggregation_job_id,
+            } => Some(helper_aggregation_job_id),
+        }
+    }
+
+    /// The DAP aggregation job ID, if any, of this job, in a form implementing `ToSql` and
+    /// `FromSql`.
+    pub fn aggregation_job_id_bytes(&self) -> Option<&[u8; AggregationJobId::LEN]> {
+        self.aggregation_job_id().map(|id| id.as_ref())
+    }
+
+    /// Whether this state is terminal.
+    pub fn terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::Finished { .. } | Self::Abandoned { .. } | Self::Deleted { .. }
+        )
+    }
+
+    pub fn active(&self) -> bool {
+        matches!(self, Self::Active { .. })
+    }
+
+    pub fn awaiting_request(&self) -> bool {
+        matches!(self, Self::AwaitingRequest { .. })
+    }
+
+    pub fn deleted(&self) -> bool {
+        matches!(self, Self::Deleted { .. })
+    }
+
+    pub fn abandoned(&self) -> bool {
+        matches!(self, Self::Abandoned { .. })
+    }
+
+    pub fn finished(&self) -> bool {
+        matches!(self, Self::Finished { .. })
+    }
+}
+
+// AggregationJobStateCode exists alongside the public AggregationJobState because there is no
+// apparent way to denote a Postgres enum literal without deriving FromSql/ToSql on a Rust enum
+// type, but it is not possible to derive FromSql/ToSql on a non-C-style enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, FromSql, ToSql)]
+#[postgres(name = "aggregation_job_state")]
+pub(super) enum AggregationJobStateCode {
+    #[postgres(name = "LEADER_INIT")]
+    LeaderInit,
+    #[postgres(name = "ACTIVE")]
+    Active,
+    #[postgres(name = "AWAITING_REQUEST")]
+    AwaitingRequest,
+    #[postgres(name = "FINISHED")]
+    Finished,
     #[postgres(name = "ABANDONED")]
     Abandoned,
-    /// Job has been marked for deletion, either by garbage collection or by using the HTTP
-    /// DELETE endpoint, and should not be processed further. This is a terminal state used
-    /// during cleanup.
     #[postgres(name = "DELETED")]
     Deleted,
 }
@@ -670,7 +978,7 @@ impl<T> Lease<T> {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AcquiredAggregationJob {
     task_id: TaskId,
-    aggregation_job_id: AggregationJobId,
+    aggregation_job_datastore_id: AggregationJobDatastoreId,
     batch_mode: task::BatchMode,
     vdaf: VdafInstance,
 }
@@ -679,13 +987,13 @@ impl AcquiredAggregationJob {
     /// Creates a new [`AcquiredAggregationJob`].
     pub fn new(
         task_id: TaskId,
-        aggregation_job_id: AggregationJobId,
+        aggregation_job_datastore_id: AggregationJobDatastoreId,
         batch_mode: task::BatchMode,
         vdaf: VdafInstance,
     ) -> Self {
         Self {
             task_id,
-            aggregation_job_id,
+            aggregation_job_datastore_id,
             batch_mode,
             vdaf,
         }
@@ -696,9 +1004,9 @@ impl AcquiredAggregationJob {
         &self.task_id
     }
 
-    /// Returns the aggregation job ID associated with this acquired aggregation job.
-    pub fn aggregation_job_id(&self) -> &AggregationJobId {
-        &self.aggregation_job_id
+    /// The aggregation job datastore ID.
+    pub fn aggregation_job_datastore_id(&self) -> AggregationJobDatastoreId {
+        self.aggregation_job_datastore_id
     }
 
     /// Returns the batch mode associated with this acquired aggregation job.
@@ -800,28 +1108,17 @@ impl AcquiredCollectionJob {
     }
 }
 
-/// ReportAggregation represents a the state of a single client report's ongoing aggregation.
-#[derive(Clone, Debug)]
-// PartialEq and Eq are gated on the `test-util` feature  as we do not wish to compare verification
-// states in non-test code, since doing so would require a constant-time comparison to avoid risking
-// leaking information about the verification state.
-#[cfg_attr(feature = "test-util", derive(Educe))]
-#[cfg_attr(feature = "test-util", educe(PartialEq, Eq))]
-pub struct ReportAggregation<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>> {
-    task_id: TaskId,
-    aggregation_job_id: AggregationJobId,
-    report_id: ReportId,
-    time: Time,
-    ord: u64,
-    last_verify_resp: Option<VerifyResp>,
-    state: ReportAggregationState<SEED_SIZE, A>,
-}
+/// A report aggregation not yet written to the `report_aggregations` table.
+///
+/// The [`AggregationJobDatastoreId`] of the job this report belongs to is not yet known.
+pub type UnwrittenReportAggregation<const SEED_SIZE: usize, A> =
+    ReportAggregationBase<SEED_SIZE, A, ()>;
 
-impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>> ReportAggregation<SEED_SIZE, A> {
-    /// Creates a new [`ReportAggregation`].
+impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>>
+    UnwrittenReportAggregation<SEED_SIZE, A>
+{
     pub fn new(
         task_id: TaskId,
-        aggregation_job_id: AggregationJobId,
         report_id: ReportId,
         time: Time,
         ord: u64,
@@ -830,7 +1127,7 @@ impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>> ReportAggregation<SE
     ) -> Self {
         Self {
             task_id,
-            aggregation_job_id,
+            aggregation_job_datastore_id: (),
             report_id,
             time,
             ord,
@@ -839,14 +1136,101 @@ impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>> ReportAggregation<SE
         }
     }
 
+    /// Upgrade an unwritten report aggregation with an [`AggregationJobDatastoreId`]..
+    pub fn into_report_aggregation(
+        self,
+        aggregation_job_datastore_id: AggregationJobDatastoreId,
+    ) -> ReportAggregation<SEED_SIZE, A> {
+        ReportAggregation {
+            aggregation_job_datastore_id,
+            task_id: self.task_id,
+            report_id: self.report_id,
+            time: self.time,
+            ord: self.ord,
+            last_verify_resp: self.last_verify_resp,
+            state: self.state,
+        }
+    }
+}
+
+/// A row in the `report_aggregations` table.
+///
+/// This report aggregation is part of an aggregation job whose [`AggregationJobDatastoreId`] is
+/// known.
+pub type ReportAggregation<const SEED_SIZE: usize, A> =
+    ReportAggregationBase<SEED_SIZE, A, AggregationJobDatastoreId>;
+
+impl<const SEED_SIZE: usize, A> ReportAggregation<SEED_SIZE, A>
+where
+    A: AsyncAggregator<SEED_SIZE>,
+{
+    /// Creates a new [`ReportAggregation`].
+    pub fn new(
+        task_id: TaskId,
+        aggregation_job_datastore_id: AggregationJobDatastoreId,
+        report_id: ReportId,
+        time: Time,
+        ord: u64,
+        last_verify_resp: Option<VerifyResp>,
+        state: ReportAggregationState<SEED_SIZE, A>,
+    ) -> Self {
+        Self {
+            task_id,
+            aggregation_job_datastore_id,
+            report_id,
+            time,
+            ord,
+            last_verify_resp,
+            state,
+        }
+    }
+}
+
+/// The state of a single client report's ongoing aggregation.
+#[derive(Clone, Debug)]
+// PartialEq and Eq are gated on the `test-util` feature  as we do not wish to compare verification
+// states in non-test code, since doing so would require a constant-time comparison to avoid risking
+// leaking information about the verification state.
+#[cfg_attr(feature = "test-util", derive(Educe))]
+#[cfg_attr(feature = "test-util", educe(PartialEq, Eq))]
+pub struct ReportAggregationBase<
+    const SEED_SIZE: usize,
+    A: AsyncAggregator<SEED_SIZE>,
+    D: Copy + Debug,
+> {
+    task_id: TaskId,
+    /// Unique identifier of the aggregation job this report belongs to.
+    ///
+    /// Not to be foncused with the DAP [`AggregationJobId`].
+    aggregation_job_datastore_id: D,
+    report_id: ReportId,
+    time: Time,
+    ord: u64,
+    last_verify_resp: Option<VerifyResp>,
+    state: ReportAggregationState<SEED_SIZE, A>,
+}
+
+impl<const SEED_SIZE: usize, A, D> ReportAggregationBase<SEED_SIZE, A, D>
+where
+    A: AsyncAggregator<SEED_SIZE>,
+    D: Copy + Debug,
+{
     /// Returns the task ID associated with this report aggregation.
     pub fn task_id(&self) -> &TaskId {
         &self.task_id
     }
 
-    /// Returns the aggregation job ID associated with this report aggregation.
-    pub fn aggregation_job_id(&self) -> &AggregationJobId {
-        &self.aggregation_job_id
+    /// The aggregation job datastore ID.
+    pub fn aggregation_job_datastore_id(&self) -> D {
+        self.aggregation_job_datastore_id
+    }
+
+    /// Set the aggregation job datastore ID.
+    pub fn with_aggregation_job_id(self, aggregation_job_datastore_id: D) -> Self {
+        Self {
+            aggregation_job_datastore_id,
+            ..self
+        }
     }
 
     /// Returns the report ID associated with this report aggregation.
@@ -884,6 +1268,10 @@ impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>> ReportAggregation<SE
         }
     }
 
+    pub fn set_last_verify_resp(&mut self, last_verify_resp: Option<VerifyResp>) {
+        self.last_verify_resp = last_verify_resp;
+    }
+
     /// Returns the state of the report aggregation.
     pub fn state(&self) -> &ReportAggregationState<SEED_SIZE, A> {
         &self.state
@@ -893,6 +1281,10 @@ impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>> ReportAggregation<SE
     /// have the given state.
     pub fn with_state(self, state: ReportAggregationState<SEED_SIZE, A>) -> Self {
         Self { state, ..self }
+    }
+
+    pub fn set_state(&mut self, state: ReportAggregationState<SEED_SIZE, A>) {
+        self.state = state;
     }
 }
 
@@ -973,6 +1365,9 @@ pub enum ReportAggregationState<const SEED_SIZE: usize, A: AsyncAggregator<SEED_
     //
     // Common states.
     /// Aggregation has completed successfully.
+    ///
+    /// An output share has been computed, but it is not stored here. Instead, it will have
+    /// immediately been accumulated into a `batch_aggregations` row.
     Finished,
     /// Aggregation has completed unsuccessfully.
     Failed { report_error: ReportError },
@@ -1013,6 +1408,22 @@ impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>> ReportAggregationSta
             ReportAggregationState::Finished => "Finished",
             ReportAggregationState::Failed { .. } => "Failed",
         }
+    }
+
+    pub fn leader_init(&self) -> bool {
+        matches!(self, Self::LeaderInit { .. })
+    }
+
+    pub fn leader_continue(&self) -> bool {
+        matches!(self, Self::LeaderContinue { .. })
+    }
+
+    pub fn helper_init_processing(&self) -> bool {
+        matches!(self, Self::HelperInitProcessing { .. })
+    }
+
+    pub fn helper_continue_processing(&self) -> bool {
+        matches!(self, Self::HelperContinueProcessing { .. })
     }
 
     /// Returns the encoded values for the various messages which might be included in a
@@ -1286,7 +1697,6 @@ pub enum ReportAggregationMetadataState {
 #[derive(Clone, Debug)]
 pub struct ReportAggregationMetadata {
     task_id: TaskId,
-    aggregation_job_id: AggregationJobId,
     report_id: ReportId,
     time: Time,
     ord: u64,
@@ -1297,7 +1707,6 @@ impl ReportAggregationMetadata {
     /// Creates a new [`ReportAggregationMetadata`].
     pub fn new(
         task_id: TaskId,
-        aggregation_job_id: AggregationJobId,
         report_id: ReportId,
         time: Time,
         ord: u64,
@@ -1305,7 +1714,6 @@ impl ReportAggregationMetadata {
     ) -> Self {
         Self {
             task_id,
-            aggregation_job_id,
             report_id,
             time,
             ord,
@@ -1316,11 +1724,6 @@ impl ReportAggregationMetadata {
     /// Returns the task ID associated with this report aggregation.
     pub fn task_id(&self) -> &TaskId {
         &self.task_id
-    }
-
-    /// Returns the aggregation job ID associated with this report aggregation.
-    pub fn aggregation_job_id(&self) -> &AggregationJobId {
-        &self.aggregation_job_id
     }
 
     /// Returns the report ID associated with this report aggregation.
@@ -1353,6 +1756,10 @@ impl ReportAggregationMetadata {
     /// to have the given state.
     pub fn with_state(self, state: ReportAggregationMetadataState) -> Self {
         Self { state, ..self }
+    }
+
+    pub fn set_state(&mut self, state: ReportAggregationMetadataState) {
+        self.state = state;
     }
 }
 
@@ -1572,12 +1979,12 @@ pub enum BatchAggregationState<const SEED_SIZE: usize, A: AsyncAggregator<SEED_S
     Aggregating {
         /// The aggregate over all the input shares that have been verified so far by this
         /// aggregator. Will only be None if there are no reports.
-        #[educe(Debug(ignore))]
+        //#[educe(Debug(ignore))]
         aggregate_share: Option<A::AggregateShare>,
         /// The number of reports currently included in this aggregate share.
         report_count: u64,
         /// Checksum over the aggregated report shares.
-        #[educe(Debug(ignore))]
+        //#[educe(Debug(ignore))]
         checksum: ReportIdChecksum,
         /// The number of aggregation jobs that have been created for this batch.
         aggregation_jobs_created: u64,

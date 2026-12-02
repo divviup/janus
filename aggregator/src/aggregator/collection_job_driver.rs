@@ -369,20 +369,13 @@ impl CollectionJobDriver {
         };
 
         let aggregate_share_request =
-            async |method: Method,
-                   uri: Option<Url>,
-                   route: &'static str,
-                   body: Option<RequestBody>| {
+            async |method: Method, uri: Url, route: &'static str, body: Option<RequestBody>| {
                 let http_response = send_request_to_helper(
                     &self.http_client,
                     self.backoff
                         .with_max_delay(lease.remaining_lease_duration(&clock.now(), 0)),
                     method,
-                    uri.ok_or_else(|| {
-                        Error::InvalidConfiguration(
-                            "task is not leader and has no aggregate share URI",
-                        )
-                    })?,
+                    uri,
                     route,
                     body,
                     // The only way a task wouldn't have an aggregator auth token in it is in the
@@ -395,25 +388,13 @@ impl CollectionJobDriver {
                 )
                 .await?;
 
-                let aggregate_share_id = if let Some((task_id, aggregate_share_id)) = http_response
+                let aggregate_share_id = http_response
                     .headers()
-                    .ids_from_aggregate_share_location()
+                    .aggregate_share_id_from_location(*task.id())
                     .map_err(|e| Error::InvalidHelperResponse {
                         resource_type: "aggregate share",
                         description: e.into(),
-                    })? {
-                    if task_id != *task.id() {
-                        return Err(Error::InvalidHelperResponse {
-                            resource_type: "aggregate share",
-                            description: format!("unexpected task ID {task_id} in helper response")
-                                .into(),
-                        });
-                    }
-
-                    Some(aggregate_share_id)
-                } else {
-                    None
-                };
+                    })?;
 
                 Ok((aggregate_share_id, http_response))
             };
@@ -466,7 +447,7 @@ impl CollectionJobDriver {
             CollectionJobState::Poll { aggregate_share_id } => {
                 let (response_id, http_response) = aggregate_share_request(
                     Method::GET,
-                    task.aggregate_share_uri(aggregate_share_id)?,
+                    task.aggregate_share_uri(*aggregate_share_id)?,
                     AGGREGATE_SHARE_ROUTE,
                     None,
                 )
@@ -494,7 +475,7 @@ impl CollectionJobDriver {
                     Some(
                         aggregate_share_request(
                             Method::DELETE,
-                            task.aggregate_share_uri(id)?,
+                            task.aggregate_share_uri(*id)?,
                             AGGREGATE_SHARE_ROUTE,
                             None,
                         )
@@ -1023,9 +1004,9 @@ mod tests {
         datastore::{
             Datastore,
             models::{
-                AcquiredCollectionJob, AggregationJob, AggregationJobState, BatchAggregation,
+                AcquiredCollectionJob, AggregationJobState, BatchAggregation,
                 BatchAggregationState, CollectionJob, CollectionJobState, LeaderStoredReport,
-                Lease, ReportAggregation, ReportAggregationState,
+                Lease, ReportAggregation, ReportAggregationState, UnwrittenAggregationJob,
             },
             test_util::ephemeral_datastore,
         },
@@ -1037,7 +1018,7 @@ mod tests {
     };
     use janus_core::{
         Runtime,
-        auth_tokens::test_util::MatchAuthenticationToken,
+        http::test_util::MockExt,
         initialize_rustls,
         retries::test_util::LimitedRetryer,
         test_util::{install_test_trace_subscriber, runtime::TestRuntimeManager},
@@ -1115,19 +1096,23 @@ mod tests {
                         .await
                         .unwrap();
 
-                    let aggregation_job_id = random();
+                    let helper_aggregation_job_id = Some(random());
                     let report_timestamp = clock.now().to_time(task.time_precision());
-                    tx.put_aggregation_job(&AggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
-                        *task.id(),
-                        aggregation_job_id,
-                        aggregation_param,
-                        (),
-                        Interval::minimal(report_timestamp).unwrap(),
-                        AggregationJobState::Finished,
-                        AggregationJobStep::from(1),
-                    ))
-                    .await
-                    .unwrap();
+                    let aggregation_job_id = tx
+                        .put_aggregation_job(
+                            &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                                *task.id(),
+                                aggregation_param,
+                                (),
+                                Interval::minimal(report_timestamp).unwrap(),
+                                AggregationJobState::Finished {
+                                    helper_aggregation_job_id,
+                                },
+                                AggregationJobStep::from(1),
+                            ),
+                        )
+                        .await
+                        .unwrap();
 
                     let report = LeaderStoredReport::new_dummy(*task.id(), report_timestamp);
 
@@ -1271,18 +1256,21 @@ mod tests {
                     .await
                     .unwrap();
 
-                    let aggregation_job_id = random();
-                    tx.put_aggregation_job(&AggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
-                        *task.id(),
-                        aggregation_job_id,
-                        aggregation_param,
-                        (),
-                        Interval::minimal(report_timestamp).unwrap(),
-                        AggregationJobState::Finished,
-                        AggregationJobStep::from(1),
-                    ))
-                    .await
-                    .unwrap();
+                    let aggregation_job_id = tx
+                        .put_aggregation_job(
+                            &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                                *task.id(),
+                                aggregation_param,
+                                (),
+                                Interval::minimal(report_timestamp).unwrap(),
+                                AggregationJobState::Finished {
+                                    helper_aggregation_job_id: Some(random()),
+                                },
+                                AggregationJobStep::from(1),
+                            ),
+                        )
+                        .await
+                        .unwrap();
 
                     tx.put_client_report(&report).await.unwrap();
 
@@ -1576,7 +1564,7 @@ mod tests {
             .match_body(leader_request.get_encoded().unwrap())
             .with_status(200)
             .with_header(CONTENT_TYPE, AggregateShare::MEDIA_TYPE)
-            .with_aggregate_share_location(task.id(), &aggregate_share_id)
+            .with_aggregate_share_location(*task.id(), aggregate_share_id)
             .with_body(helper_response.get_encoded().unwrap())
             .expect(1)
             .create_async()
@@ -2043,9 +2031,7 @@ mod tests {
             server
                 .mock(
                     "DELETE",
-                    task.aggregate_share_uri(&aggregate_share_id)
-                        .unwrap()
-                        .path(),
+                    task.aggregate_share_uri(aggregate_share_id).unwrap().path(),
                 )
                 .with_status(mock_delete_returned_status.unwrap())
                 .create_async()
@@ -2224,7 +2210,7 @@ mod tests {
             .match_body(leader_request.get_encoded().unwrap())
             .with_status(200)
             .with_header(RETRY_AFTER, &retry_after_header_value.to_string())
-            .with_aggregate_share_location(task.id(), &aggregate_share_id)
+            .with_aggregate_share_location(*task.id(), aggregate_share_id)
             .expect(1)
             .create_async()
             .await;
@@ -2330,7 +2316,7 @@ mod tests {
             .match_body(leader_request.get_encoded().unwrap())
             .with_status(200)
             .with_header(RETRY_AFTER, "1")
-            .with_aggregate_share_location(task.id(), &aggregate_share_id)
+            .with_aggregate_share_location(*task.id(), aggregate_share_id)
             .create_async()
             .await;
 
@@ -2370,9 +2356,7 @@ mod tests {
         let mocked_async_aggregate_share_ready = server
             .mock(
                 "GET",
-                task.aggregate_share_uri(&aggregate_share_id)
-                    .unwrap()
-                    .path(),
+                task.aggregate_share_uri(aggregate_share_id).unwrap().path(),
             )
             .match_authentication_token(agg_auth_token)
             .with_status(200)
