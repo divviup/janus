@@ -329,7 +329,7 @@ async fn taskprov_aggregate_init() {
                     .method("PUT")
                     .uri(
                         test.task
-                            .aggregation_job_uri(&aggregation_job_id, None)
+                            .aggregation_job_uri(aggregation_job_id, None)
                             .unwrap()
                             .path(),
                     )
@@ -354,7 +354,7 @@ async fn taskprov_aggregate_init() {
                     .method("PUT")
                     .uri(
                         test.task
-                            .aggregation_job_uri(&aggregation_job_id, None)
+                            .aggregation_job_uri(aggregation_job_id, None)
                             .unwrap()
                             .path(),
                     )
@@ -477,7 +477,7 @@ async fn taskprov_aggregate_init_without_task_interval() {
                 .method("PUT")
                 .uri(
                     test.task
-                        .aggregation_job_uri(&aggregation_job_id, None)
+                        .aggregation_job_uri(aggregation_job_id, None)
                         .unwrap()
                         .path(),
                 )
@@ -537,7 +537,7 @@ async fn taskprov_aggregate_init_missing_extension() {
                 .method("PUT")
                 .uri(
                     test.task
-                        .aggregation_job_uri(&aggregation_job_id, None)
+                        .aggregation_job_uri(aggregation_job_id, None)
                         .unwrap()
                         .path(),
                 )
@@ -634,7 +634,7 @@ async fn taskprov_aggregate_init_malformed_extension() {
                 .method("PUT")
                 .uri(
                     test.task
-                        .aggregation_job_uri(&aggregation_job_id, None)
+                        .aggregation_job_uri(aggregation_job_id, None)
                         .unwrap()
                         .path(),
                 )
@@ -736,7 +736,7 @@ async fn taskprov_opt_out_task_ended_regression() {
                 .method("PUT")
                 .uri(
                     test.task
-                        .aggregation_job_uri(&aggregation_job_id, None)
+                        .aggregation_job_uri(aggregation_job_id, None)
                         .unwrap()
                         .path(),
                 )
@@ -801,7 +801,7 @@ async fn taskprov_opt_out_mismatched_task_id() {
                 // Use the test case task's ID.
                 .uri(
                     test.task
-                        .aggregation_job_uri(&aggregation_job_id, None)
+                        .aggregation_job_uri(aggregation_job_id, None)
                         .unwrap()
                         .path(),
                 )
@@ -1164,7 +1164,7 @@ async fn taskprov_aggregate_continue() {
                 .method("POST")
                 .uri(
                     test.task
-                        .aggregation_job_uri(&aggregation_job_id, None)
+                        .aggregation_job_uri(aggregation_job_id, None)
                         .unwrap()
                         .path(),
                 )
@@ -1189,7 +1189,7 @@ async fn taskprov_aggregate_continue() {
                 .method("POST")
                 .uri(
                     test.task
-                        .aggregation_job_uri(&aggregation_job_id, None)
+                        .aggregation_job_uri(aggregation_job_id, None)
                         .unwrap()
                         .path(),
                 )
@@ -1379,7 +1379,7 @@ async fn end_to_end() {
                 .method("PUT")
                 .uri(
                     test.task
-                        .aggregation_job_uri(&aggregation_job_id, None)
+                        .aggregation_job_uri(aggregation_job_id, None)
                         .unwrap()
                         .path(),
                 )
@@ -1439,7 +1439,7 @@ async fn end_to_end() {
                 .method("POST")
                 .uri(
                     test.task
-                        .aggregation_job_uri(&aggregation_job_id, None)
+                        .aggregation_job_uri(aggregation_job_id, None)
                         .unwrap()
                         .path(),
                 )
@@ -1570,7 +1570,7 @@ async fn end_to_end_sumvec_hmac() {
                 .method("PUT")
                 .uri(
                     test.task
-                        .aggregation_job_uri(&aggregation_job_id, None)
+                        .aggregation_job_uri(aggregation_job_id, None)
                         .unwrap()
                         .path(),
                 )

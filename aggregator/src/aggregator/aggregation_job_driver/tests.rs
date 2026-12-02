@@ -290,7 +290,7 @@ async fn aggregation_job_driver() {
             server
                 .mock(
                     req_method,
-                    task.aggregation_job_uri(&aggregation_job_id, None)
+                    task.aggregation_job_uri(aggregation_job_id, None)
                         .unwrap()
                         .path(),
                 )
@@ -709,7 +709,7 @@ async fn leader_sync_time_interval_aggregation_job_init_single_step() {
     let mocked_aggregate_failure = server
         .mock(
             "PUT",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -721,7 +721,7 @@ async fn leader_sync_time_interval_aggregation_job_init_single_step() {
     let mocked_aggregate_success = server
         .mock(
             "PUT",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -1096,7 +1096,7 @@ async fn leader_sync_time_interval_aggregation_job_init_two_steps() {
     let mocked_aggregate_success = server
         .mock(
             "PUT",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -1487,7 +1487,7 @@ async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collec
     let mocked_aggregate_init = server
         .mock(
             "PUT",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -1790,7 +1790,7 @@ async fn leader_sync_leader_selected_aggregation_job_init_single_step() {
     let mocked_aggregate_failure = server
         .mock(
             "PUT",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -1802,7 +1802,7 @@ async fn leader_sync_leader_selected_aggregation_job_init_single_step() {
     let mocked_aggregate_success = server
         .mock(
             "PUT",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -2098,7 +2098,7 @@ async fn leader_sync_leader_selected_aggregation_job_init_two_steps() {
     let mocked_aggregate_success = server
         .mock(
             "PUT",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -2392,7 +2392,7 @@ async fn leader_sync_time_interval_aggregation_job_continue() {
     let mocked_aggregate_failure = server
         .mock(
             "POST",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -2404,7 +2404,7 @@ async fn leader_sync_time_interval_aggregation_job_continue() {
     let mocked_aggregate_success = server
         .mock(
             "POST",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -2716,7 +2716,7 @@ async fn leader_sync_leader_selected_aggregation_job_continue() {
     let mocked_aggregate_failure = server
         .mock(
             "POST",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -2728,7 +2728,7 @@ async fn leader_sync_leader_selected_aggregation_job_continue() {
     let mocked_aggregate_success = server
         .mock(
             "POST",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -2980,7 +2980,7 @@ async fn leader_async_aggregation_job_init_to_pending() {
     let mocked_aggregate_request = server
         .mock(
             "PUT",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -3230,7 +3230,7 @@ async fn leader_async_aggregation_job_init_to_pending_two_step() {
     let mocked_aggregate_request = server
         .mock(
             "PUT",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -3485,7 +3485,7 @@ async fn leader_async_aggregation_job_continue_to_pending() {
     let mocked_aggregate_request = server
         .mock(
             "POST",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -3726,7 +3726,7 @@ async fn leader_async_aggregation_job_init_poll_to_pending() {
     let mocked_aggregate_request = server
         .mock(
             "GET",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -3963,7 +3963,7 @@ async fn leader_async_aggregation_job_init_poll_to_pending_two_step() {
     let mocked_aggregate_request = server
         .mock(
             "GET",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -4212,7 +4212,7 @@ async fn leader_async_aggregation_job_init_poll_to_finished() {
     let mocked_aggregate_request = server
         .mock(
             "GET",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -4466,7 +4466,7 @@ async fn leader_async_aggregation_job_init_poll_to_continue() {
     let mocked_aggregate_request = server
         .mock(
             "GET",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -4715,7 +4715,7 @@ async fn leader_async_aggregation_job_continue_poll_to_pending() {
     let mocked_aggregate_success = server
         .mock(
             "GET",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -4967,7 +4967,7 @@ async fn leader_async_aggregation_job_continue_poll_to_finished() {
     let mocked_aggregate_success = server
         .mock(
             "GET",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -5936,8 +5936,7 @@ async fn cancel_aggregation_job() {
             "DELETE",
             test_case
                 .task
-                .aggregation_job_uri(test_case.aggregation_job.id(), None)
-                .unwrap()
+                .aggregation_job_uri(*test_case.aggregation_job.id(), None)
                 .unwrap()
                 .path(),
         )
@@ -6056,8 +6055,7 @@ async fn cancel_aggregation_job_helper_aggregation_job_deletion_fails() {
             "DELETE",
             test_case
                 .task
-                .aggregation_job_uri(test_case.aggregation_job.id(), None)
-                .unwrap()
+                .aggregation_job_uri(*test_case.aggregation_job.id(), None)
                 .unwrap()
                 .path(),
         )
@@ -6223,7 +6221,7 @@ async fn abandon_failing_aggregation_job_with_retryable_error() {
     let failure_mock = server
         .mock(
             "PUT",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -6242,7 +6240,7 @@ async fn abandon_failing_aggregation_job_with_retryable_error() {
     let no_more_requests_mock = server
         .mock(
             "PUT",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -6475,7 +6473,7 @@ async fn abandon_failing_aggregation_job_with_fatal_error() {
     let failure_mock = server
         .mock(
             "PUT",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -6494,7 +6492,7 @@ async fn abandon_failing_aggregation_job_with_fatal_error() {
     let no_more_requests_mock = server
         .mock(
             "PUT",
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )

@@ -369,20 +369,13 @@ impl CollectionJobDriver {
         };
 
         let aggregate_share_request =
-            async |method: Method,
-                   uri: Option<Url>,
-                   route: &'static str,
-                   body: Option<RequestBody>| {
+            async |method: Method, uri: Url, route: &'static str, body: Option<RequestBody>| {
                 let http_response = send_request_to_helper(
                     &self.http_client,
                     self.backoff
                         .with_max_delay(lease.remaining_lease_duration(&clock.now(), 0)),
                     method,
-                    uri.ok_or_else(|| {
-                        Error::InvalidConfiguration(
-                            "task is not leader and has no aggregate share URI",
-                        )
-                    })?,
+                    uri,
                     route,
                     body,
                     // The only way a task wouldn't have an aggregator auth token in it is in the
@@ -454,7 +447,7 @@ impl CollectionJobDriver {
             CollectionJobState::Poll { aggregate_share_id } => {
                 let (response_id, http_response) = aggregate_share_request(
                     Method::GET,
-                    task.aggregate_share_uri(aggregate_share_id)?,
+                    task.aggregate_share_uri(*aggregate_share_id)?,
                     AGGREGATE_SHARE_ROUTE,
                     None,
                 )
@@ -482,7 +475,7 @@ impl CollectionJobDriver {
                     Some(
                         aggregate_share_request(
                             Method::DELETE,
-                            task.aggregate_share_uri(id)?,
+                            task.aggregate_share_uri(*id)?,
                             AGGREGATE_SHARE_ROUTE,
                             None,
                         )
@@ -2031,9 +2024,7 @@ mod tests {
             server
                 .mock(
                     "DELETE",
-                    task.aggregate_share_uri(&aggregate_share_id)
-                        .unwrap()
-                        .path(),
+                    task.aggregate_share_uri(aggregate_share_id).unwrap().path(),
                 )
                 .with_status(mock_delete_returned_status.unwrap())
                 .create_async()
@@ -2358,9 +2349,7 @@ mod tests {
         let mocked_async_aggregate_share_ready = server
             .mock(
                 "GET",
-                task.aggregate_share_uri(&aggregate_share_id)
-                    .unwrap()
-                    .path(),
+                task.aggregate_share_uri(aggregate_share_id).unwrap().path(),
             )
             .match_authentication_token(agg_auth_token)
             .with_status(200)

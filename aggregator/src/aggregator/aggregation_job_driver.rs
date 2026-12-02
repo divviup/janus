@@ -656,10 +656,7 @@ where
                 &self.http_client,
                 self.backoff.build(),
                 Method::PUT,
-                task.aggregation_job_uri(aggregation_job.id(), None)?
-                    .ok_or_else(|| {
-                        Error::InvalidConfiguration("task is leader and has no aggregate share URI")
-                    })?,
+                task.aggregation_job_uri(*aggregation_job.id(), None)?,
                 AGGREGATION_JOB_ROUTE,
                 Some(RequestBody {
                     content_type: AggregationJobInitializeReq::MEDIA_TYPE,
@@ -870,10 +867,7 @@ where
             &self.http_client,
             self.backoff.build(),
             Method::POST,
-            task.aggregation_job_uri(aggregation_job.id(), None)?
-                .ok_or_else(|| {
-                    Error::InvalidConfiguration("task is not leader and has no aggregate share URI")
-                })?,
+            task.aggregation_job_uri(*aggregation_job.id(), None)?,
             AGGREGATION_JOB_ROUTE,
             Some(RequestBody {
                 content_type: AggregationJobContinueReq::MEDIA_TYPE,
@@ -973,10 +967,7 @@ where
             &self.http_client,
             self.backoff.build(),
             Method::GET,
-            task.aggregation_job_uri(aggregation_job.id(), Some(aggregation_job.step()))?
-                .ok_or_else(|| {
-                    Error::InvalidConfiguration("task is not leader and has no aggregate share URI")
-                })?,
+            task.aggregation_job_uri(*aggregation_job.id(), Some(aggregation_job.step()))?,
             AGGREGATION_JOB_ROUTE,
             None,
             // The only way a task wouldn't have an aggregator auth token in it is in the taskprov
@@ -1803,7 +1794,7 @@ where
                         .collect();
 
                     let aggregation_job_uri =
-                        task.aggregation_job_uri(lease.leased().aggregation_job_id(), None);
+                        task.aggregation_job_uri(*lease.leased().aggregation_job_id(), None);
                     let aggregator_auth_token = task.aggregator_auth_token().cloned();
 
                     let mut aggregation_job_writer =
@@ -1835,9 +1826,7 @@ where
             &self.http_client,
             self.backoff.build(),
             Method::DELETE,
-            aggregation_job_uri?.ok_or_else(|| {
-                Error::InvalidConfiguration("task is leader and has no aggregation job URI")
-            })?,
+            aggregation_job_uri?,
             AGGREGATION_JOB_ROUTE,
             None,
             // The only way a task wouldn't have an aggregator auth token in it is in the taskprov

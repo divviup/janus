@@ -116,7 +116,7 @@ async fn aggregate_leader() {
             Request::builder()
                 .method(Method::OPTIONS)
                 .uri(
-                    task.aggregation_job_uri(&aggregation_job_id, None)
+                    task.aggregation_job_uri(aggregation_job_id, None)
                         .unwrap()
                         .path(),
                 )
@@ -178,7 +178,7 @@ async fn aggregate_wrong_agg_auth_token() {
         let mut req = Request::builder()
             .method(Method::PUT)
             .uri(
-                task.aggregation_job_uri(&aggregation_job_id, None)
+                task.aggregation_job_uri(aggregation_job_id, None)
                     .unwrap()
                     .path(),
             )
@@ -1030,7 +1030,7 @@ async fn aggregate_init_batch_already_collected() {
     let req = Request::builder()
         .method(Method::PUT)
         .uri(
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -1109,7 +1109,7 @@ async fn aggregate_init_leader_selected_missing_batch_id() {
     let req = Request::builder()
         .method(Method::PUT)
         .uri(
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -1182,7 +1182,7 @@ async fn aggregate_init_leader_selected_malformed_batch_id() {
     let req = Request::builder()
         .method(Method::PUT)
         .uri(
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
