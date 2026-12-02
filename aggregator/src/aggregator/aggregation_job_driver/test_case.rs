@@ -29,7 +29,7 @@ use janus_core::{
     initialize_rustls,
     messages::DeriveId,
     report_id::ReportIdChecksumExt,
-    retries::test_util::LimitedRetryer,
+    retries::{ExponentialWithTotalDelayBuilder, test_util::LimitedRetryer},
     test_util::{
         VdafTranscript, install_test_trace_subscriber, run_vdaf, runtime::TestRuntimeManager,
     },
@@ -101,21 +101,16 @@ impl AggregationJobDriverTestCase {
             role: Role::Leader,
             vdaf_rounds: 2,
             clock: MockClock::default(),
-            aggregation_job_test_state: Some(AggregationJobTestState::Init),
+            aggregation_job_test_state: Some(AggregationJobDriverTestInitialState::Init),
         }
     }
 
-    /// Run the aggregation job driver, returning datastore contents afterward.
-    pub async fn step_driver<B: BatchModeTrait>(
+    pub async fn job_driver(
         &self,
-    ) -> Result<
-        (
-            AggregationJob<0, B, dummy::Vdaf>,
-            Vec<ReportAggregation<0, dummy::Vdaf>>,
-            Vec<BatchAggregation<0, B, dummy::Vdaf>>,
-        ),
-        Error,
-    > {
+    ) -> (
+        AggregationJobDriver<ExponentialWithTotalDelayBuilder>,
+        Lease<AcquiredAggregationJob>,
+    ) {
         let lease = self
             .datastore
             .run_unnamed_tx(|tx| {
@@ -136,7 +131,7 @@ impl AggregationJobDriverTestCase {
             self.aggregation_job_datastore_id.unwrap(),
         );
 
-        let aggregation_job_driver = AggregationJobDriver::new(
+        let driver = AggregationJobDriver::new(
             reqwest::Client::builder().build().unwrap(),
             LimitedRetryer::new(1),
             &noop_meter(),
@@ -145,26 +140,11 @@ impl AggregationJobDriverTestCase {
             HpkeKeypairCache::DEFAULT_REFRESH_INTERVAL,
             DEFAULT_ASYNC_POLL_INTERVAL,
         );
-        let result = aggregation_job_driver
-            .step_aggregation_job(
-                self.datastore.clone(),
-                aggregation_job_driver
-                    .make_keypair_cache(&self.datastore)
-                    .await,
-                lease.clone(),
-            )
-            .await;
-        if result.is_err() {
-            self.datastore
-                .run_unnamed_tx(|tx| {
-                    let lease = lease.clone();
-                    Box::pin(async move { tx.release_aggregation_job(&lease, None).await })
-                })
-                .await
-                .unwrap();
-        }
-        result?;
 
+        (driver, lease)
+    }
+
+    pub async fn retrieve_state<B: BatchModeTrait>(&self) -> AggregationJobDriverTestState<B> {
         self.datastore
             .run_unnamed_tx(|tx| {
                 let vdaf = self.vdaf.clone();
@@ -196,11 +176,39 @@ impl AggregationJobDriverTestCase {
                             .unwrap(),
                     );
 
-                    Ok((aggregation_job, report_aggregations, batch_aggregations))
+                    Ok(AggregationJobDriverTestState {
+                        aggregation_job,
+                        report_aggregations,
+                        batch_aggregations,
+                    })
                 })
             })
             .await
-            .map_err(|e| Error::Datastore(e))
+            .unwrap()
+    }
+
+    /// Run the aggregation job driver, returning datastore contents afterward.
+    pub async fn step_driver<B: BatchModeTrait>(&self) -> Result<(), Error> {
+        let (aggregation_job_driver, lease) = self.job_driver().await;
+        let result = aggregation_job_driver
+            .step_aggregation_job(
+                self.datastore.clone(),
+                aggregation_job_driver
+                    .make_keypair_cache(&self.datastore)
+                    .await,
+                lease.clone(),
+            )
+            .await;
+        if result.is_err() {
+            self.datastore
+                .run_unnamed_tx(|tx| {
+                    let lease = lease.clone();
+                    Box::pin(async move { tx.release_aggregation_job(&lease, None).await })
+                })
+                .await
+                .unwrap();
+        }
+        result
     }
 
     pub async fn step_driver_expecting_states<B: BatchModeTrait>(
@@ -213,58 +221,33 @@ impl AggregationJobDriverTestCase {
         )],
         expect_batch_aggregation_states: &[BatchAggregationState<0, dummy::Vdaf>],
     ) {
-        let (got_aggregation_job, got_report_aggregations, got_batch_aggregations) =
-            self.step_driver::<B>().await.unwrap();
+        let old_state = self.retrieve_state::<B>().await;
+        self.step_driver::<B>().await.unwrap();
+        let new_state = self.retrieve_state().await;
 
-        assert_eq!(got_aggregation_job.state(), &expect_aggregation_job_state);
-        assert_eq!(got_aggregation_job.step(), expect_aggregation_job_step);
-
-        assert_eq!(
-            got_report_aggregations.len(),
-            expect_report_aggregation_states.len()
+        old_state.validate_aggregation_job_state_change(
+            &new_state,
+            expect_aggregation_job_state,
+            expect_aggregation_job_step,
         );
-
-        for (got_report_aggregation, (expect_last_verify_resp, expect_report_aggregation_state)) in
-            got_report_aggregations
-                .iter()
-                .zip(expect_report_aggregation_states)
-        {
-            assert_eq!(
-                got_report_aggregation.last_verify_resp(),
-                expect_last_verify_resp.as_ref(),
-            );
-            assert_eq!(
-                got_report_aggregation.state(),
-                expect_report_aggregation_state
-            );
-        }
-
-        assert_eq!(
-            got_batch_aggregations.len(),
-            expect_batch_aggregation_states.len()
+        old_state.validate_report_aggregation_state_changes(
+            &new_state,
+            expect_report_aggregation_states,
         );
-        for (got_batch_aggregation, expect_batch_aggregation_state) in got_batch_aggregations
-            .iter()
-            .zip(expect_batch_aggregation_states)
-        {
-            assert_eq!(
-                got_batch_aggregation.state(),
-                expect_batch_aggregation_state
-            );
-        }
+        old_state
+            .validate_batch_aggregation_state_changes(&new_state, expect_batch_aggregation_states);
+    }
+
+    pub async fn abandon_job(&mut self) {
+        let (driver, lease) = self.job_driver().await;
+        driver
+            .abandon_aggregation_job(self.datastore.clone(), lease)
+            .await
+            .unwrap();
     }
 
     pub async fn mocked_aggregation_job_creation(&mut self, response: &AggregationJobResp) -> Mock {
-        self.mock_server
-            .mock(
-                "POST",
-                self.task.aggregation_job_creation_uri().unwrap().path(),
-            )
-            .match_authentication_token(self.task.aggregator_auth_token().unwrap())
-            .match_header(
-                CONTENT_TYPE.as_str(),
-                AggregationJobInitializeReq::MEDIA_TYPE,
-            )
+        self.mocked_aggregation_job_creation_base()
             .with_aggregation_job_location(
                 *self.task.id(),
                 self.aggregation_job_dap_id,
@@ -276,20 +259,24 @@ impl AggregationJobDriverTestCase {
             .await
     }
 
+    pub fn mocked_aggregation_job_creation_base(&mut self) -> Mock {
+        self.mock_server
+            .mock(
+                "POST",
+                self.task.aggregation_job_creation_uri().unwrap().path(),
+            )
+            .match_authentication_token(self.task.aggregator_auth_token().unwrap())
+            .match_header(
+                CONTENT_TYPE.as_str(),
+                AggregationJobInitializeReq::MEDIA_TYPE,
+            )
+    }
+
     pub async fn mocked_aggregation_job_continuation(
         &mut self,
         response: &AggregationJobResp,
     ) -> Mock {
-        self.mock_server
-            .mock(
-                "POST",
-                self.task
-                    .aggregation_job_uri(self.aggregation_job_dap_id, None)
-                    .unwrap()
-                    .path(),
-            )
-            .match_authentication_token(self.task.aggregator_auth_token().unwrap())
-            .match_header(CONTENT_TYPE.as_str(), AggregationJobContinueReq::MEDIA_TYPE)
+        self.mocked_aggregation_job_continuation_base()
             .with_status(200)
             .with_header(CONTENT_TYPE.as_str(), AggregationJobResp::MEDIA_TYPE)
             .with_body(response.get_encoded().unwrap())
@@ -297,7 +284,7 @@ impl AggregationJobDriverTestCase {
             .await
     }
 
-    pub async fn mocked_aggregation_job_continuation_async(&mut self) -> Mock {
+    pub fn mocked_aggregation_job_continuation_base(&mut self) -> Mock {
         self.mock_server
             .mock(
                 "POST",
@@ -308,14 +295,6 @@ impl AggregationJobDriverTestCase {
             )
             .match_authentication_token(self.task.aggregator_auth_token().unwrap())
             .match_header(CONTENT_TYPE.as_str(), AggregationJobContinueReq::MEDIA_TYPE)
-            .with_status(200)
-            .with_aggregation_job_location(
-                *self.task.id(),
-                self.aggregation_job_dap_id,
-                AggregationJobStep::from(1),
-            )
-            .create_async()
-            .await
     }
 
     pub async fn mocked_aggregation_job_poll(
@@ -349,11 +328,105 @@ impl AggregationJobDriverTestCase {
 
         mock.create_async().await
     }
+
+    pub async fn mocked_aggregation_job_delete(&mut self, status: usize) -> Mock {
+        self.mock_server
+            .mock(
+                "DELETE",
+                self.task
+                    .aggregation_job_uri(self.aggregation_job_dap_id, None)
+                    .unwrap()
+                    .path(),
+            )
+            .with_status(status)
+            .create_async()
+            .await
+    }
 }
 
-/// States that an aggregation job can be in in a test case.
+pub struct AggregationJobDriverTestState<B: BatchModeTrait> {
+    pub aggregation_job: AggregationJob<0, B, dummy::Vdaf>,
+    pub report_aggregations: Vec<ReportAggregation<0, dummy::Vdaf>>,
+    pub batch_aggregations: Vec<BatchAggregation<0, B, dummy::Vdaf>>,
+}
+
+impl<B: BatchModeTrait> AggregationJobDriverTestState<B> {
+    /// Validate that `new_state` represents this state, with the expected state changes applied.
+    #[track_caller]
+    pub fn validate_aggregation_job_state_change(
+        &self,
+        new_state: &Self,
+        expect_aggregation_job_state: AggregationJobState,
+        expect_aggregation_job_step: AggregationJobStep,
+    ) {
+        assert_eq!(
+            new_state.aggregation_job,
+            self.aggregation_job
+                .clone()
+                .with_state(expect_aggregation_job_state)
+                .with_step(expect_aggregation_job_step)
+        );
+    }
+
+    pub fn validate_report_aggregation_state_changes(
+        &self,
+        new_state: &Self,
+        expect_report_aggregation_states: &[(
+            Option<VerifyResp>,
+            ReportAggregationState<0, dummy::Vdaf>,
+        )],
+    ) {
+        assert_eq!(
+            self.report_aggregations.len(),
+            new_state.report_aggregations.len()
+        );
+        assert_eq!(
+            self.report_aggregations.len(),
+            expect_report_aggregation_states.len()
+        );
+
+        let updated_report_aggregations: Vec<_> = self
+            .report_aggregations
+            .clone()
+            .into_iter()
+            .zip(expect_report_aggregation_states)
+            .map(|(ra, (expect_last_verify_resp, expect_ra_state))| {
+                ra.with_last_verify_resp(expect_last_verify_resp.clone())
+                    .with_state(expect_ra_state.clone())
+            })
+            .collect();
+        assert_eq!(new_state.report_aggregations, updated_report_aggregations);
+    }
+
+    pub fn validate_batch_aggregation_state_changes(
+        &self,
+        new_state: &Self,
+        expect_batch_aggregation_states: &[BatchAggregationState<0, dummy::Vdaf>],
+    ) {
+        assert_eq!(
+            self.batch_aggregations.len(),
+            new_state.batch_aggregations.len()
+        );
+        assert_eq!(
+            self.batch_aggregations.len(),
+            expect_batch_aggregation_states.len()
+        );
+
+        let updated_batch_aggregations: Vec<_> = self
+            .batch_aggregations
+            .clone()
+            .into_iter()
+            .zip(expect_batch_aggregation_states)
+            .map(|(ba, expect_state)| ba.with_state(expect_state.clone()))
+            .collect();
+
+        assert_eq!(new_state.batch_aggregations, updated_batch_aggregations);
+    }
+}
+
+/// Initial states a test case can be provisioned with.
 #[derive(Clone, Copy)]
-pub enum AggregationJobTestState {
+pub enum AggregationJobDriverTestInitialState {
     /// New job, ready to send AggregationJobInitReq
     Init,
     /// Job has sent AggregationJobInitReq, handling was deferred, can be polled
@@ -373,7 +446,7 @@ pub struct AggregationJobDriverTestCaseBuilder {
     role: Role,
     vdaf_rounds: u32,
     clock: MockClock,
-    aggregation_job_test_state: Option<AggregationJobTestState>,
+    aggregation_job_test_state: Option<AggregationJobDriverTestInitialState>,
 }
 
 impl AggregationJobDriverTestCaseBuilder {
@@ -466,12 +539,14 @@ impl AggregationJobDriverTestCaseBuilder {
                     };
 
                     let aggregation_job_state = match aggregation_job_test_state {
-                        AggregationJobTestState::Init => AggregationJobState::LeaderInit,
-                        AggregationJobTestState::PollInit
-                        | AggregationJobTestState::Continue
-                        | AggregationJobTestState::PollContinue
-                        | AggregationJobTestState::HelperInitProcessing
-                        | AggregationJobTestState::HelperContinueProcessing => {
+                        AggregationJobDriverTestInitialState::Init => {
+                            AggregationJobState::LeaderInit
+                        }
+                        AggregationJobDriverTestInitialState::PollInit
+                        | AggregationJobDriverTestInitialState::Continue
+                        | AggregationJobDriverTestInitialState::PollContinue
+                        | AggregationJobDriverTestInitialState::HelperInitProcessing
+                        | AggregationJobDriverTestInitialState::HelperContinueProcessing => {
                             AggregationJobState::Active {
                                 helper_aggregation_job_id: aggregation_job_dap_id,
                             }
@@ -479,14 +554,14 @@ impl AggregationJobDriverTestCaseBuilder {
                     };
 
                     let aggregation_job_step = match aggregation_job_test_state {
-                        AggregationJobTestState::Init
-                        | AggregationJobTestState::PollInit
-                        | AggregationJobTestState::HelperInitProcessing => {
+                        AggregationJobDriverTestInitialState::Init
+                        | AggregationJobDriverTestInitialState::PollInit
+                        | AggregationJobDriverTestInitialState::HelperInitProcessing => {
                             AggregationJobStep::from(0)
                         }
-                        AggregationJobTestState::Continue
-                        | AggregationJobTestState::PollContinue
-                        | AggregationJobTestState::HelperContinueProcessing => {
+                        AggregationJobDriverTestInitialState::Continue
+                        | AggregationJobDriverTestInitialState::PollContinue
+                        | AggregationJobDriverTestInitialState::HelperContinueProcessing => {
                             AggregationJobStep::from(1)
                         }
                     };
@@ -568,7 +643,7 @@ impl AggregationJobDriverTestCaseBuilder {
                         }
                     };
 
-                    if let AggregationJobTestState::Init = aggregation_job_test_state {
+                    if let AggregationJobDriverTestInitialState::Init = aggregation_job_test_state {
                         tx.put_report_aggregation(
                             &report
                                 .as_leader_init_report_aggregation(aggregation_job_datastore_id, 0),
@@ -577,14 +652,16 @@ impl AggregationJobDriverTestCaseBuilder {
                         .unwrap();
                     } else {
                         let report_aggregation_state = match aggregation_job_test_state {
-                            AggregationJobTestState::Init => panic!("state handled above"),
-                            AggregationJobTestState::PollInit => {
+                            AggregationJobDriverTestInitialState::Init => {
+                                panic!("state handled above")
+                            }
+                            AggregationJobDriverTestInitialState::PollInit => {
                                 ReportAggregationState::LeaderPollInit {
                                     verify_state: *transcript.leader_verify_transitions[0]
                                         .verify_state(),
                                 }
                             }
-                            AggregationJobTestState::Continue => {
+                            AggregationJobDriverTestInitialState::Continue => {
                                 ReportAggregationState::LeaderContinue {
                                     continuation: transcript.leader_verify_transitions[1]
                                         .continuation
@@ -592,7 +669,7 @@ impl AggregationJobDriverTestCaseBuilder {
                                         .unwrap(),
                                 }
                             }
-                            AggregationJobTestState::PollContinue => {
+                            AggregationJobDriverTestInitialState::PollContinue => {
                                 ReportAggregationState::LeaderPollContinue {
                                     continuation: transcript.leader_verify_transitions[1]
                                         .continuation
@@ -600,7 +677,7 @@ impl AggregationJobDriverTestCaseBuilder {
                                         .unwrap(),
                                 }
                             }
-                            AggregationJobTestState::HelperInitProcessing => {
+                            AggregationJobDriverTestInitialState::HelperInitProcessing => {
                                 ReportAggregationState::HelperInitProcessing {
                                     verify_init: VerifyInit::new(
                                         helper_report,
@@ -612,7 +689,7 @@ impl AggregationJobDriverTestCaseBuilder {
                                     require_taskbind_extension: false,
                                 }
                             }
-                            AggregationJobTestState::HelperContinueProcessing => {
+                            AggregationJobDriverTestInitialState::HelperContinueProcessing => {
                                 ReportAggregationState::HelperContinueProcessing {
                                     verify_state: *transcript.helper_verify_transitions[0]
                                         .verify_state(),
@@ -704,7 +781,7 @@ impl AggregationJobDriverTestCaseBuilder {
 
     pub fn with_aggregation_job_test_state(
         self,
-        aggregation_job_test_state: Option<AggregationJobTestState>,
+        aggregation_job_test_state: Option<AggregationJobDriverTestInitialState>,
     ) -> Self {
         Self {
             aggregation_job_test_state,
