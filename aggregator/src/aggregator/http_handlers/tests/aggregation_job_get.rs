@@ -117,7 +117,7 @@ impl AggregationJobGetTestCaseBuilder {
             role_task,
             http_handler_test.hpke_keypair.config().clone(),
             dummy::Vdaf::new(1),
-            aggregation_param.clone(),
+            aggregation_param,
         );
 
         let (verify_init, transcript) = verify_init_generator.next(&13);
@@ -137,7 +137,7 @@ impl AggregationJobGetTestCaseBuilder {
                     .clone();
                 let report_share = verify_init.report_share().clone();
                 let active_job = self.active_job;
-                let helper_aggregation_job_id = aggregation_job_id.clone();
+                let helper_aggregation_job_id = aggregation_job_id;
 
                 Box::pin(async move {
                     tx.put_scrubbed_report(&task_id, report_metadata.id(), report_metadata.time())

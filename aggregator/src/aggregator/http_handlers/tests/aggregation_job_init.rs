@@ -742,7 +742,7 @@ async fn init_sync() {
     assert!(batch_aggregations_results.windows(2).all(|v| v[0] == v[1]));
 
     assert_task_aggregation_counter(
-        &test_case.datastore(),
+        test_case.datastore(),
         *test_case.task.id(),
         TaskAggregationCounter::default().with_success(1),
     )
@@ -883,7 +883,7 @@ async fn init_async() {
     assert!(batch_aggregations_results.windows(2).all(|v| v[0] == v[1]));
 
     assert_task_aggregation_counter(
-        &test_case.datastore(),
+        test_case.datastore(),
         *test_case.task.id(),
         TaskAggregationCounter::default(),
     )
@@ -914,7 +914,7 @@ async fn leader_selected_batch_already_collected() {
         .run_unnamed_tx(|tx| {
             let task = test_case.task.clone();
             let timestamp = *verify_init.report_share().metadata().time();
-            let aggregation_param = test_case.aggregation_param.clone();
+            let aggregation_param = test_case.aggregation_param;
             Box::pin(async move {
                 let interval = Interval::minimal(timestamp).unwrap();
 
@@ -954,7 +954,7 @@ async fn leader_selected_batch_already_collected() {
     );
 
     assert_task_aggregation_counter(
-        &test_case.datastore(),
+        test_case.datastore(),
         *test_case.task.id(),
         TaskAggregationCounter::default(),
     )
@@ -1060,7 +1060,7 @@ async fn verify_init_failed() {
     }
 
     assert_task_aggregation_counter(
-        &test_case.datastore(),
+        test_case.datastore(),
         *test_case.task.id(),
         TaskAggregationCounter::default(),
     )
@@ -1095,7 +1095,7 @@ async fn verify_step_failed() {
     }
 
     assert_task_aggregation_counter(
-        &test_case.datastore(),
+        test_case.datastore(),
         *test_case.task.id(),
         TaskAggregationCounter::default(),
     )
@@ -1131,7 +1131,7 @@ async fn duplicated_report_id() {
     assert_eq!(want_status, response.status().as_u16());
 
     assert_task_aggregation_counter(
-        &test_case.datastore(),
+        test_case.datastore(),
         *test_case.task.id(),
         TaskAggregationCounter::default(),
     )

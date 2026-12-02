@@ -417,7 +417,7 @@ async fn leader_sync_time_interval_aggregation_job_init_single_step() {
                 ),
             ],
             &[BatchAggregationState::Aggregating {
-                aggregate_share: Some(test_case.transcript.leader_output_share.clone().into()),
+                aggregate_share: Some(test_case.transcript.leader_output_share.into()),
                 report_count: 1,
                 checksum: ReportIdChecksum::for_report_id(test_case.report_metadata.id()),
                 aggregation_jobs_created: 1,
@@ -537,7 +537,7 @@ async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collec
     let gc_eligible_transcript = run_vdaf(
         &test_case.vdaf,
         test_case.task.id(),
-        &test_case.task.vdaf_verify_key().unwrap().as_bytes(),
+        test_case.task.vdaf_verify_key().unwrap().as_bytes(),
         &test_case.aggregation_parameter,
         gc_eligible_report_metadata.id(),
         &13,
@@ -545,7 +545,7 @@ async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collec
     let gc_ineligible_transcript = run_vdaf(
         &test_case.vdaf,
         test_case.task.id(),
-        &test_case.task.vdaf_verify_key().unwrap().as_bytes(),
+        test_case.task.vdaf_verify_key().unwrap().as_bytes(),
         &test_case.aggregation_parameter,
         gc_ineligible_report_metadata.id(),
         &13,
@@ -713,7 +713,7 @@ async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collec
                 (None, ReportAggregationState::Finished),
             ],
             &[BatchAggregationState::Aggregating {
-                aggregate_share: Some(gc_ineligible_transcript.leader_output_share.clone().into()),
+                aggregate_share: Some(gc_ineligible_transcript.leader_output_share.into()),
                 report_count: 1,
                 checksum: ReportIdChecksum::for_report_id(gc_ineligible_report.metadata().id()),
                 aggregation_jobs_created: 1,
@@ -787,7 +787,7 @@ async fn leader_sync_leader_selected_aggregation_job_init_single_step() {
             AggregationJobStep::from(1),
             &[(None, ReportAggregationState::Finished)],
             &[BatchAggregationState::Aggregating {
-                aggregate_share: Some(test_case.transcript.leader_output_share.clone().into()),
+                aggregate_share: Some(test_case.transcript.leader_output_share.into()),
                 report_count: 1,
                 checksum: ReportIdChecksum::for_report_id(test_case.report_metadata.id()),
                 aggregation_jobs_created: 1,
@@ -1058,9 +1058,7 @@ async fn leader_async_aggregation_job_init_to_pending() {
             &[(
                 None,
                 ReportAggregationState::LeaderPollInit {
-                    verify_state: test_case.transcript.leader_verify_transitions[0]
-                        .verify_state()
-                        .clone(),
+                    verify_state: *test_case.transcript.leader_verify_transitions[0].verify_state(),
                 },
             )],
             &[BatchAggregationState::Aggregating {
@@ -1121,9 +1119,7 @@ async fn leader_async_aggregation_job_init_to_pending_two_step() {
             &[(
                 None,
                 ReportAggregationState::LeaderPollInit {
-                    verify_state: test_case.transcript.leader_verify_transitions[0]
-                        .verify_state()
-                        .clone(),
+                    verify_state: *test_case.transcript.leader_verify_transitions[0].verify_state(),
                 },
             )],
             &[BatchAggregationState::Aggregating {

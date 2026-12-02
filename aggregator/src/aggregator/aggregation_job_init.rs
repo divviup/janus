@@ -892,7 +892,7 @@ pub mod test_util {
                 role_task,
                 http_handler_test.hpke_keypair.config().clone(),
                 self.vdaf.clone(),
-                aggregation_param.clone(),
+                aggregation_param,
             );
 
             let verify_inits = Vec::from([

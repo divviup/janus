@@ -2380,19 +2380,17 @@ impl VdafOps {
                     .await?;
 
                     // Write aggregation job, report aggregations, and batch aggregations.
-                    Ok(
-                        AggregationJobWriter::<SEED_SIZE, B, A, HelperInitialWrite>::put_and_write(
-                            task_id,
-                            batch_aggregation_shard_count,
-                            &vdaf,
-                            tx,
-                            aggregation_job,
-                            report_aggregations,
-                            Some(aggregation_job_writer_metrics),
-                            task_aggregation_counters,
-                        )
-                        .await?,
+                    AggregationJobWriter::<SEED_SIZE, B, A, HelperInitialWrite>::put_and_write(
+                        task_id,
+                        batch_aggregation_shard_count,
+                        &vdaf,
+                        tx,
+                        aggregation_job,
+                        report_aggregations,
+                        Some(aggregation_job_writer_metrics),
+                        task_aggregation_counters,
                     )
+                    .await
                 })
             })
             .await?;

@@ -59,6 +59,7 @@ use crate::{Operation, metrics::aggregate_step_failure_types::ACCUMULATE_FAILURE
 /// valid, so we use implementations of [`WriteType`] to representations with the specific logic to
 /// handle writing or updating them.
 #[derive(Clone)]
+#[allow(clippy::type_complexity)]
 pub struct AggregationJobWriter<const SEED_SIZE: usize, B, A, WT>
 where
     B: AccumulableBatchMode,
@@ -377,6 +378,7 @@ where
 
     /// Update report aggregations with failure states if they land in already-collected batches.
     /// Returns the set of report IDs which were found to be unwritable.
+    #[allow(clippy::type_complexity)]
     fn fail_report_aggregations_for_collected_batches(
         aggregation_jobs: &mut HashMap<
             AggregationJobDatastoreId,
@@ -437,6 +439,7 @@ where
     }
 
     /// Update batch aggregations to reflect the report aggregations that will be written.
+    #[allow(clippy::type_complexity)]
     fn update_batch_aggregations_from_report_aggregations(
         task_id: TaskId,
         aggregation_parameter: A::AggregationParam,
@@ -565,6 +568,7 @@ where
 
     /// Update aggregation job states if all their report aggregations have reached a terminal
     /// state.
+    #[allow(clippy::type_complexity)]
     fn update_aggregation_job_state_from_report_aggregations(
         aggregation_jobs: &mut HashMap<
             AggregationJobDatastoreId,
@@ -595,6 +599,7 @@ where
     }
 
     /// Update batch aggregation state based on aggregation job state.
+    #[allow(clippy::type_complexity)]
     fn update_batch_aggregations_from_aggregation_jobs(
         task_id: TaskId,
         aggregation_parameter: A::AggregationParam,
@@ -795,7 +800,7 @@ where
     ) -> Result<(), Error> {
         let job_id = tx.put_aggregation_job(aggregation_job).await?;
 
-        try_join_all(report_aggregations.into_iter().map(|ra| async {
+        try_join_all(report_aggregations.iter().map(|ra| async {
             let ra = ra
                 .report_aggregation
                 .clone()
@@ -927,13 +932,12 @@ where
     ///
     /// Panics if the report aggregation is Finished but no output share is provided, or if the
     /// report aggregation is not Finished but an output share is provided.
-    pub fn new<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>>(
+    pub fn new<const SEED_SIZE: usize, A>(
         report_aggregation: RA,
         output_share: Option<A::OutputShare>,
     ) -> Self
     where
         A: AsyncAggregator<SEED_SIZE, OutputShare = OS>,
-        RA: ReportAggregationUpdate,
     {
         assert!(output_share.is_some() == report_aggregation.is_finished());
         Self {
