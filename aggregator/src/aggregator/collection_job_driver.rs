@@ -395,25 +395,13 @@ impl CollectionJobDriver {
                 )
                 .await?;
 
-                let aggregate_share_id = if let Some((task_id, aggregate_share_id)) = http_response
+                let aggregate_share_id = http_response
                     .headers()
-                    .ids_from_aggregate_share_location()
+                    .aggregate_share_id_from_location(*task.id())
                     .map_err(|e| Error::InvalidHelperResponse {
                         resource_type: "aggregate share",
                         description: e.into(),
-                    })? {
-                    if task_id != *task.id() {
-                        return Err(Error::InvalidHelperResponse {
-                            resource_type: "aggregate share",
-                            description: format!("unexpected task ID {task_id} in helper response")
-                                .into(),
-                        });
-                    }
-
-                    Some(aggregate_share_id)
-                } else {
-                    None
-                };
+                    })?;
 
                 Ok((aggregate_share_id, http_response))
             };
