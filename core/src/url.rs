@@ -59,10 +59,9 @@ impl UrlExt for Url {
     fn tasks_uri(&self, task_id: TaskId) -> Result<Self, url::ParseError> {
         // Ensure the base URL has a trailing slash, and then append a path component with a
         // trailing URL so other methods can subsequently append path components.
-        Ok(self
-            .clone()
+        self.clone()
             .ensure_trailing_slash()
-            .join(&format!("tasks/{task_id}/"))?)
+            .join(&format!("tasks/{task_id}/"))
     }
 
     fn report_upload_uri(&self, task_id: TaskId) -> Result<Self, url::ParseError> {
@@ -101,10 +100,9 @@ impl UrlExt for Url {
         task_id: TaskId,
         collection_job_id: CollectionJobId,
     ) -> Result<Url, url::ParseError> {
-        Ok(self
-            .collection_job_creation_uri(task_id)?
+        self.collection_job_creation_uri(task_id)?
             .ensure_trailing_slash()
-            .join(&format!("{collection_job_id}"))?)
+            .join(&format!("{collection_job_id}"))
     }
 
     fn aggregate_share_creation_uri(&self, task_id: TaskId) -> Result<Self, url::ParseError> {
@@ -116,10 +114,9 @@ impl UrlExt for Url {
         task_id: TaskId,
         aggregate_share_id: AggregateShareId,
     ) -> Result<Url, url::ParseError> {
-        Ok(self
-            .aggregate_share_creation_uri(task_id)?
+        self.aggregate_share_creation_uri(task_id)?
             .ensure_trailing_slash()
-            .join(&format!("{aggregate_share_id}"))?)
+            .join(&format!("{aggregate_share_id}"))
     }
 }
 
