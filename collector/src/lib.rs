@@ -714,11 +714,10 @@ impl<V: vdaf::Collector> Collector<V> {
                     return Err(Error::Http(Box::new(status.into())));
                 }
 
-                let collection_job_id = response
+                response
                     .headers()
                     .collection_job_id_from_location(self.task_id)?
-                    .ok_or_else(|| Error::MissingLocationHeader)?;
-                collection_job_id
+                    .ok_or_else(|| Error::MissingLocationHeader)?
             }
 
             // HTTP-level error.
