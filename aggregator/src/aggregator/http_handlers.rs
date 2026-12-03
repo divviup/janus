@@ -358,7 +358,7 @@ impl EmptyBody {
     }
 
     /// Construct an `EmptyBody` for a collection job.
-    fn for_collection_job(task_id: &TaskId, collection_job_id: &CollectionJobId) -> Self {
+    fn for_collection_job(task_id: TaskId, collection_job_id: CollectionJobId) -> Self {
         Self {
             location: collection_job_location(task_id, collection_job_id),
         }
@@ -927,12 +927,12 @@ async fn collection_jobs_post(
             StatusCode::OK,
             [
                 (CONTENT_TYPE, CollectionJobResp::MEDIA_TYPE.to_owned()),
-                collection_job_location(&task_id, &collection_job_id),
+                collection_job_location(task_id, collection_job_id),
             ],
             response_bytes,
         )
             .into_response(),
-        None => EmptyBody::for_collection_job(&task_id, &collection_job_id).into_response(),
+        None => EmptyBody::for_collection_job(task_id, collection_job_id).into_response(),
     };
 
     Ok(resp)
@@ -958,9 +958,7 @@ async fn collection_jobs_get(
             response_bytes,
         )
             .into_response(),
-        None => {
-            EmptyBody::for_collection_job(&path.task_id, &path.collection_job_id).into_response()
-        }
+        None => EmptyBody::for_collection_job(path.task_id, path.collection_job_id).into_response(),
     };
     Ok(resp)
 }
@@ -1000,7 +998,7 @@ async fn aggregate_shares_post(
         StatusCode::OK,
         [
             (CONTENT_TYPE, AggregateShare::MEDIA_TYPE.to_owned()),
-            aggregate_share_location(&task_id, &agg_share_id),
+            aggregate_share_location(task_id, agg_share_id),
         ],
         response_bytes,
     )

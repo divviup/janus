@@ -24,8 +24,8 @@ use janus_aggregator_core::{
 };
 use janus_core::{
     Runtime,
-    auth_tokens::test_util::MatchAuthenticationToken,
     hpke::HpkeKeypair,
+    http::test_util::MockExt,
     initialize_rustls,
     report_id::ReportIdChecksumExt,
     retries::test_util::LimitedRetryer,
