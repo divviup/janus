@@ -154,6 +154,7 @@ async fn aggregation_job_get_unready() {
         datastore,
         router,
         hpke_keypair,
+        ..
     } = HttpHandlerTest::new().await;
 
     let aggregation_job_id = random();

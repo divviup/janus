@@ -1173,7 +1173,7 @@ pub mod test_util {
     use janus_messages::codec::Decode;
 
     use super::AggregatorHandlerBuilder;
-    use crate::aggregator::{self, test_util::default_aggregator_config};
+    use crate::aggregator::{self, Aggregator, test_util::default_aggregator_config};
 
     pub async fn take_response_body(response: &mut Response) -> Vec<u8> {
         let body = std::mem::take(response.body_mut());
@@ -1204,6 +1204,7 @@ pub mod test_util {
         pub clock: MockClock,
         pub ephemeral_datastore: EphemeralDatastore,
         pub datastore: Arc<Datastore>,
+        pub aggregator: Arc<Aggregator>,
         pub router: Router,
         pub hpke_keypair: HpkeKeypair,
     }
@@ -1235,27 +1236,31 @@ pub mod test_util {
 
             let hpke_keypair = datastore.put_hpke_key().await.unwrap();
 
-            let router = AggregatorHandlerBuilder::new(
+            let meter = noop_meter();
+            let builder = AggregatorHandlerBuilder::new(
                 datastore.clone(),
                 TestRuntime::default(),
-                &noop_meter(),
+                &meter,
                 self.config,
             )
             .await
             .unwrap()
             // Shake out any bugs with helper request queuing.
-            .with_helper_aggregation_request_queue(super::HelperAggregationRequestQueue {
-                depth: 16,
-                concurrency: 2,
-                timeout_ms: None,
-            })
-            .build()
-            .unwrap();
+            .with_helper_aggregation_request_queue(
+                super::HelperAggregationRequestQueue {
+                    depth: 16,
+                    concurrency: 2,
+                    timeout_ms: None,
+                },
+            );
+            let aggregator = builder.aggregator.clone();
+            let router = builder.build().unwrap();
 
             HttpHandlerTest {
                 clock: self.clock,
                 ephemeral_datastore,
                 datastore,
+                aggregator,
                 router,
                 hpke_keypair,
             }

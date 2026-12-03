@@ -23,11 +23,16 @@ CREATE TYPE AUTH_TOKEN_TYPE AS ENUM(
 );
 
 CREATE TYPE HPKE_KEY_STATE AS ENUM(
-    'ACTIVE',    -- the key should be advertised to DAP clients
-    'PENDING',   -- the key should not be advertised to DAP clients, but could be used for
-                 -- decrypting client reports depending on when aggregators pick up the state change
-    'EXPIRED'    -- the key is pending deletion. it should not be advertised, but could be used
-                 -- for decrypting client reports depending on the age of those reports
+    'ACTIVE',    -- The key should be advertised to DAP clients.
+    'PENDING',   -- The key should not be advertised to DAP clients, but could be used for
+                 -- decrypting client reports, depending on when aggregators pick up the state
+                 -- change.
+    'EXPIRED',   -- The key is pending deletion. It should not be advertised, but it could be used
+                 -- for decrypting client reports, depending on the age of those reports.
+    'PINNED'     -- The key should be advertised to DAP clients. It should not be automatically
+                 -- rotated, as this key is being provisioned out-of-band to clients through an
+                 -- external system. We may need to decrypt reports encrypted to this key for far
+                 -- longer than the cache expiry time of the HPKE configuration list we serve.
 );
 
 CREATE TABLE hpke_keys(
