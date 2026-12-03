@@ -646,7 +646,7 @@ impl<V: vdaf::Collector> Collector<V> {
     fn collection_job_creation_uri(&self) -> Result<Url, Error> {
         Ok(
             url_for_join(self.task_configuration.leader_aggregator_endpoint())?
-                .join(&format!("tasks/{}/collection_jobs", self.task_id))?,
+                .collection_job_creation_uri(self.task_id)?,
         )
     }
 
@@ -654,10 +654,10 @@ impl<V: vdaf::Collector> Collector<V> {
     fn collection_job_uri(&self, collection_job_id: CollectionJobId) -> Result<Url, Error> {
         // Joined at request time so the endpoint bytes bound into HPKE AADs stay verbatim
         // (DAP §4.1).
-        Ok(self
-            .collection_job_creation_uri()?
-            .ensure_trailing_slash()
-            .join(&collection_job_id.to_string())?)
+        Ok(
+            url_for_join(self.task_configuration.leader_aggregator_endpoint())?
+                .collection_job_uri(self.task_id, collection_job_id)?,
+        )
     }
 
     /// Construct a collection request to send to the leader aggregator.
