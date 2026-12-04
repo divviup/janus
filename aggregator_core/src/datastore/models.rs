@@ -2184,7 +2184,7 @@ impl ToSql for SqlInterval {
 #[derive(
     Copy, Clone, Debug, Hash, PartialEq, Eq, ToSql, FromSql, Serialize, Deserialize, ValueEnum,
 )]
-#[postgres(name = "hpke_key_state")]
+#[postgres(name = "hpke_key_state", allow_mismatch)]
 #[serde(rename_all = "snake_case")]
 pub enum HpkeKeyState {
     /// The key should be advertised to DAP clients, and is a preferred key for new reports to be
