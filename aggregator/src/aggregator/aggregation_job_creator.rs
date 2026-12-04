@@ -38,10 +38,7 @@ use opentelemetry::{
 use prio::{
     field::Field64,
     flp::gadgets::{Mul, ParallelSum},
-    vdaf::{
-        self,
-        prio3::{Prio3, Prio3Count, Prio3Histogram, Prio3Sum, Prio3SumVec},
-    },
+    vdaf::prio3::{Prio3, Prio3Count, Prio3Histogram, Prio3Sum, Prio3SumVec},
 };
 use rand::{RngExt, random, rng};
 use tokio::{
@@ -243,7 +240,7 @@ impl AggregationJobCreator {
             job_creation_task_shutdown_handles.insert(task_id, task_stopper.clone());
             task_tracker.spawn({
                 let this = Arc::clone(self);
-                async move { this.run_for_task(task_stopper, Arc::new(task)).await }
+                async move { this.run_for_task(task_stopper, &task).await }
             });
         }
 
@@ -251,7 +248,7 @@ impl AggregationJobCreator {
     }
 
     #[tracing::instrument(name = "AggregationJobCreator::run_for_task", skip(self, stopper))]
-    async fn run_for_task(self: Arc<Self>, stopper: Stopper, task: Arc<AggregatorTask>) {
+    async fn run_for_task(self: Arc<Self>, stopper: Stopper, task: &AggregatorTask) {
         debug!(task_id = %task.id(), "Job creation worker started");
         let mut next_run_instant = Instant::now();
         if !self.aggregation_job_creation_interval.is_zero() {
@@ -272,7 +269,7 @@ impl AggregationJobCreator {
             debug!(task_id = %task.id(), "Creating aggregation jobs for task");
             let (start, mut status) = (Instant::now(), "success");
             match Arc::clone(&self)
-                .create_aggregation_jobs_for_task(Arc::clone(&task))
+                .create_aggregation_jobs_for_task(task)
                 .await
             {
                 Ok(true) => next_run_instant = Instant::now(),
@@ -305,11 +302,11 @@ impl AggregationJobCreator {
     )]
     pub async fn create_aggregation_jobs_for_task(
         self: Arc<Self>,
-        task: Arc<AggregatorTask>,
+        task: &AggregatorTask,
     ) -> anyhow::Result<bool> {
         match (task.batch_mode(), task.vdaf()) {
             (task::BatchMode::TimeInterval, VdafInstance::Prio3Count) => {
-                let vdaf = Arc::new(Prio3::new_count(2)?);
+                let vdaf = Prio3::new_count(2)?;
                 self.create_aggregation_jobs_for_time_interval_task_no_param::<
                     VERIFY_KEY_LENGTH_PRIO3,
                     Prio3Count,
@@ -318,7 +315,7 @@ impl AggregationJobCreator {
             }
 
             (task::BatchMode::TimeInterval, VdafInstance::Prio3Sum { max_measurement }) => {
-                let vdaf = Arc::new(Prio3::new_sum(2, *max_measurement)?);
+                let vdaf = Prio3::new_sum(2, *max_measurement)?;
                 self.create_aggregation_jobs_for_time_interval_task_no_param::<
                     VERIFY_KEY_LENGTH_PRIO3,
                     Prio3Sum,
@@ -335,12 +332,7 @@ impl AggregationJobCreator {
                     ..
                 },
             ) => {
-                let vdaf = Arc::new(Prio3::new_sum_vec(
-                    2,
-                    *max_measurement as u128,
-                    *length,
-                    *chunk_length,
-                )?);
+                let vdaf = Prio3::new_sum_vec(2, *max_measurement as u128, *length, *chunk_length)?;
                 self.create_aggregation_jobs_for_time_interval_task_no_param::<
                     VERIFY_KEY_LENGTH_PRIO3,
                     Prio3SumVec,
@@ -358,11 +350,9 @@ impl AggregationJobCreator {
                     ..
                 },
             ) => {
-                let vdaf = Arc::new(new_prio3_sum_vec_field64_multiproof_hmacsha256_aes128::<
+                let vdaf = new_prio3_sum_vec_field64_multiproof_hmacsha256_aes128::<
                     ParallelSum<Field64, Mul>,
-                >(
-                    *proofs, *max_measurement, *length, *chunk_length
-                )?);
+                >(*proofs, *max_measurement, *length, *chunk_length)?;
                 self.create_aggregation_jobs_for_time_interval_task_no_param::<
                     VERIFY_KEY_LENGTH_PRIO3_HMACSHA256_AES128,
                     Prio3SumVecField64MultiproofHmacSha256Aes128<_>,
@@ -377,7 +367,7 @@ impl AggregationJobCreator {
                     dp_strategy: _,
                 },
             ) => {
-                let vdaf = Arc::new(Prio3::new_histogram(2, *length, *chunk_length)?);
+                let vdaf = Prio3::new_histogram(2, *length, *chunk_length)?;
                 self.create_aggregation_jobs_for_time_interval_task_no_param::<
                     VERIFY_KEY_LENGTH_PRIO3,
                     Prio3Histogram,
@@ -387,7 +377,7 @@ impl AggregationJobCreator {
 
             #[cfg(feature = "test-util")]
             (task::BatchMode::TimeInterval, VdafInstance::Fake { rounds }) => {
-                let vdaf = Arc::new(prio::vdaf::dummy::Vdaf::new(*rounds));
+                let vdaf = prio::vdaf::dummy::Vdaf::new(*rounds);
                 self.create_aggregation_jobs_for_time_interval_task_with_param::<
                     0,
                     prio::vdaf::dummy::Vdaf,
@@ -400,13 +390,7 @@ impl AggregationJobCreator {
                 },
                 VdafInstance::Prio3Count,
             ) => {
-                let vdaf: Arc<
-                    Prio3<
-                        prio::flp::types::Count<Field64>,
-                        vdaf::xof::XofTurboShake128,
-                        VERIFY_KEY_LENGTH_PRIO3,
-                    >,
-                > = Arc::new(Prio3::new_count(2)?);
+                let vdaf = Prio3::new_count(2)?;
                 let batch_time_window_size = *batch_time_window_size;
                 self.create_aggregation_jobs_for_leader_selected_task_no_param::<
                     VERIFY_KEY_LENGTH_PRIO3,
@@ -420,7 +404,7 @@ impl AggregationJobCreator {
                 },
                 VdafInstance::Prio3Sum { max_measurement },
             ) => {
-                let vdaf = Arc::new(Prio3::new_sum(2, *max_measurement)?);
+                let vdaf = Prio3::new_sum(2, *max_measurement)?;
                 let batch_time_window_size = *batch_time_window_size;
                 self.create_aggregation_jobs_for_leader_selected_task_no_param::<
                     VERIFY_KEY_LENGTH_PRIO3,
@@ -439,12 +423,7 @@ impl AggregationJobCreator {
                     ..
                 },
             ) => {
-                let vdaf = Arc::new(Prio3::new_sum_vec(
-                    2,
-                    *max_measurement as u128,
-                    *length,
-                    *chunk_length,
-                )?);
+                let vdaf = Prio3::new_sum_vec(2, *max_measurement as u128, *length, *chunk_length)?;
                 let batch_time_window_size = *batch_time_window_size;
                 self.create_aggregation_jobs_for_leader_selected_task_no_param::<
                     VERIFY_KEY_LENGTH_PRIO3,
@@ -464,11 +443,9 @@ impl AggregationJobCreator {
                     ..
                 },
             ) => {
-                let vdaf = Arc::new(new_prio3_sum_vec_field64_multiproof_hmacsha256_aes128::<
+                let vdaf = new_prio3_sum_vec_field64_multiproof_hmacsha256_aes128::<
                     ParallelSum<Field64, Mul>,
-                >(
-                    *proofs, *max_measurement, *length, *chunk_length
-                )?);
+                >(*proofs, *max_measurement, *length, *chunk_length)?;
                 let batch_time_window_size = *batch_time_window_size;
                 self.create_aggregation_jobs_for_leader_selected_task_no_param::<
                     VERIFY_KEY_LENGTH_PRIO3_HMACSHA256_AES128,
@@ -486,7 +463,7 @@ impl AggregationJobCreator {
                     dp_strategy: _,
                 },
             ) => {
-                let vdaf = Arc::new(Prio3::new_histogram(2, *length, *chunk_length)?);
+                let vdaf = Prio3::new_histogram(2, *length, *chunk_length)?;
                 let batch_time_window_size = *batch_time_window_size;
                 self.create_aggregation_jobs_for_leader_selected_task_no_param::<
                     VERIFY_KEY_LENGTH_PRIO3,
@@ -523,8 +500,8 @@ impl AggregationJobCreator {
     /// created. This is used as a hint to schedule the next run of the aggregation job creator.
     async fn create_aggregation_jobs_for_time_interval_task_no_param<const SEED_SIZE: usize, A>(
         self: Arc<Self>,
-        task: Arc<AggregatorTask>,
-        vdaf: Arc<A>,
+        task: &AggregatorTask,
+        vdaf: A,
     ) -> anyhow::Result<bool>
     where
         A: AsyncAggregator<SEED_SIZE, AggregationParam = ()>,
@@ -533,8 +510,8 @@ impl AggregationJobCreator {
             .datastore
             .run_tx("aggregation_job_creator_time_no_param", |tx| {
                 let this = Arc::clone(&self);
-                let task = Arc::clone(&task);
-                let vdaf = Arc::clone(&vdaf);
+                let task = task.clone();
+                let vdaf = vdaf.clone();
                 let batch_aggregation_shard_count = self.batch_aggregation_shard_count;
                 let aggregation_job_creation_report_window =
                     self.aggregation_job_creation_report_window;
@@ -556,7 +533,7 @@ impl AggregationJobCreator {
                     // reports from the next batch.
                     let mut aggregation_job_writer =
                         AggregationJobWriter::<SEED_SIZE, _, _, InitialWrite, _>::new(
-                            Arc::clone(&task),
+                            Arc::new(task.clone()),
                             batch_aggregation_shard_count,
                             None,
                             TaskAggregationCounter::default(),
@@ -686,7 +663,7 @@ impl AggregationJobCreator {
                     }
 
                     // Write the aggregation jobs and report aggregations we created.
-                    aggregation_job_writer.write(tx, vdaf).await?;
+                    aggregation_job_writer.write(tx, Arc::new(vdaf)).await?;
                     // Report scrubbing must wait until after report aggregations have been created,
                     // because they have a write-after-read antidependency on the report shares.
                     try_join!(
@@ -714,8 +691,8 @@ impl AggregationJobCreator {
     #[cfg(feature = "test-util")]
     async fn create_aggregation_jobs_for_time_interval_task_with_param<const SEED_SIZE: usize, A>(
         self: Arc<Self>,
-        task: Arc<AggregatorTask>,
-        vdaf: Arc<A>,
+        task: &AggregatorTask,
+        vdaf: A,
     ) -> anyhow::Result<bool>
     where
         A: AsyncAggregator<SEED_SIZE> + VdafHasAggregationParameter,
@@ -733,8 +710,8 @@ impl AggregationJobCreator {
                     batch_aggregation_shard_count,
                 ) = (
                     Arc::clone(&self),
-                    Arc::clone(&task),
-                    Arc::clone(&vdaf),
+                    task.clone(),
+                    vdaf.clone(),
                     self.aggregation_job_creation_report_window,
                     self.batch_aggregation_shard_count,
                 );
@@ -755,7 +732,7 @@ impl AggregationJobCreator {
                     for (aggregation_param, report_ids_and_times) in result_map {
                         let mut aggregation_job_writer =
                             AggregationJobWriter::<SEED_SIZE, _, _, InitialWrite, _>::new(
-                                Arc::clone(&task),
+                                Arc::new(task.clone()),
                                 batch_aggregation_shard_count,
                                 None,
                                 TaskAggregationCounter::default(),
@@ -812,7 +789,9 @@ impl AggregationJobCreator {
                         }
 
                         // Write the aggregation jobs and report aggregations we created
-                        aggregation_job_writer.write(tx, Arc::clone(&vdaf)).await?;
+                        aggregation_job_writer
+                            .write(tx, Arc::new(vdaf.clone()))
+                            .await?;
                         writers_are_empty = writers_are_empty && aggregation_job_writer.is_empty();
                     }
                     Ok(!writers_are_empty)
@@ -823,8 +802,8 @@ impl AggregationJobCreator {
 
     async fn create_aggregation_jobs_for_leader_selected_task_no_param<const SEED_SIZE: usize, A>(
         self: Arc<Self>,
-        task: Arc<AggregatorTask>,
-        vdaf: Arc<A>,
+        task: &AggregatorTask,
+        vdaf: A,
         task_batch_time_window_size: Option<janus_messages::Duration>,
     ) -> anyhow::Result<bool>
     where
@@ -835,8 +814,8 @@ impl AggregationJobCreator {
             .datastore
             .run_tx("aggregation_job_creator_fixed_no_param", |tx| {
                 let this = Arc::clone(&self);
-                let task = Arc::clone(&task);
-                let vdaf = Arc::clone(&vdaf);
+                let task = task.clone();
+                let vdaf = vdaf.clone();
                 let batch_aggregation_shard_count = self.batch_aggregation_shard_count;
                 let aggregation_job_creation_report_window =
                     self.aggregation_job_creation_report_window;
@@ -851,7 +830,7 @@ impl AggregationJobCreator {
                         .await?;
 
                     let mut aggregation_job_writer = AggregationJobWriter::new(
-                        Arc::clone(&task),
+                        Arc::new(task.clone()),
                         batch_aggregation_shard_count,
                         None,
                         TaskAggregationCounter::default(),
@@ -869,7 +848,7 @@ impl AggregationJobCreator {
                     for report in unaggregated_reports {
                         batch_creator.add_report(tx, report).await?;
                     }
-                    batch_creator.finish(tx, vdaf).await?;
+                    batch_creator.finish(tx, Arc::new(vdaf)).await?;
 
                     Ok(!aggregation_job_writer.is_empty())
                 })
@@ -957,47 +936,42 @@ mod tests {
             .unwrap(),
         );
         let batch_identifier = TimeInterval::to_batch_identifier(&(), &report_time).unwrap();
-        let vdaf = Arc::new(Prio3::new_count(2).unwrap());
+        let vdaf = Prio3::new_count(2).unwrap();
         let helper_hpke_keypair = HpkeKeypair::test();
         let leader_report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
         let leader_transcript = run_vdaf(
-            vdaf.as_ref(),
+            &vdaf,
             leader_task.id(),
             leader_task.vdaf_verify_key().unwrap().as_bytes(),
             &(),
             leader_report_metadata.id(),
             &false,
         );
-        let leader_report = Arc::new(LeaderStoredReport::generate(
+        let leader_report = LeaderStoredReport::generate(
             *leader_task.id(),
             leader_task.task_configuration(),
             leader_report_metadata,
             helper_hpke_keypair.config(),
             Vec::new(),
             &leader_transcript,
-        ));
-
-        let helper_task = Arc::new(
-            TaskBuilder::new(
-                TaskBatchMode::TimeInterval,
-                AggregationMode::Synchronous,
-                VdafInstance::Prio3Count,
-            )
-            .with_time_precision(time_precision)
-            .build()
-            .helper_view()
-            .unwrap(),
         );
-        let helper_report = Arc::new(LeaderStoredReport::new_dummy(
-            *helper_task.id(),
-            report_time,
-        ));
+
+        let helper_task = TaskBuilder::new(
+            TaskBatchMode::TimeInterval,
+            AggregationMode::Synchronous,
+            VdafInstance::Prio3Count,
+        )
+        .with_time_precision(time_precision)
+        .build()
+        .helper_view()
+        .unwrap();
+        let helper_report = LeaderStoredReport::new_dummy(*helper_task.id(), report_time);
 
         ds.run_unnamed_tx(|tx| {
-            let leader_task = Arc::clone(&leader_task);
-            let helper_task = Arc::clone(&helper_task);
-            let leader_report = Arc::clone(&leader_report);
-            let helper_report = Arc::clone(&helper_report);
+            let leader_task = leader_task.clone();
+            let helper_task = helper_task.clone();
+            let leader_report = leader_report.clone();
+            let helper_report = helper_report.clone();
 
             Box::pin(async move {
                 tx.put_aggregator_task(&leader_task).await.unwrap();
@@ -1033,20 +1007,18 @@ mod tests {
 
         // Inspect database state to verify that the expected aggregation jobs & batches were
         // created.
-        let want_ra_states: Arc<HashMap<_, _>> = Arc::new(
-            [&leader_report]
-                .iter()
-                .map(|report| {
-                    (
-                        (*report.metadata().id(), ()),
-                        report
-                            .as_leader_init_report_aggregation(random(), 0)
-                            .state()
-                            .clone(),
-                    )
-                })
-                .collect(),
-        );
+        let want_ra_states: HashMap<_, _> = [&leader_report]
+            .iter()
+            .map(|report| {
+                (
+                    (*report.metadata().id(), ()),
+                    report
+                        .as_leader_init_report_aggregation(random(), 0)
+                        .state()
+                        .clone(),
+                )
+            })
+            .collect();
         let (
             leader_aggregations,
             leader_batch_aggregations,
@@ -1055,10 +1027,10 @@ mod tests {
         ) = job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let leader_task = Arc::clone(&leader_task);
-                let helper_task = Arc::clone(&helper_task);
-                let vdaf = Arc::clone(&vdaf);
-                let want_ra_states = Arc::clone(&want_ra_states);
+                let leader_task = leader_task.clone();
+                let helper_task = helper_task.clone();
+                let vdaf = vdaf.clone();
+                let want_ra_states = want_ra_states.clone();
 
                 Box::pin(async move {
                     let (leader_aggregations, leader_batch_aggregations) =
@@ -1066,9 +1038,7 @@ mod tests {
                             VERIFY_KEY_LENGTH_PRIO3,
                             TimeInterval,
                             _,
-                        >(
-                            tx, vdaf.as_ref(), leader_task.id(), want_ra_states.as_ref()
-                        )
+                        >(tx, &vdaf, leader_task.id(), &want_ra_states)
                         .await;
                     let (helper_aggregations, helper_batch_aggregations) =
                         read_and_verify_aggregate_info_for_task::<0, TimeInterval, dummy::Vdaf>(
@@ -1134,68 +1104,64 @@ mod tests {
         const MIN_AGGREGATION_JOB_SIZE: usize = 50;
         const MAX_AGGREGATION_JOB_SIZE: usize = 60;
 
-        let task = Arc::new(
-            TaskBuilder::new(
-                TaskBatchMode::TimeInterval,
-                AggregationMode::Synchronous,
-                VdafInstance::Prio3Count,
-            )
-            .build()
-            .leader_view()
-            .unwrap(),
-        );
+        let task = TaskBuilder::new(
+            TaskBatchMode::TimeInterval,
+            AggregationMode::Synchronous,
+            VdafInstance::Prio3Count,
+        )
+        .build()
+        .leader_view()
+        .unwrap();
 
         // In one batch, create enough reports to fill 2 max-size aggregation jobs, a min-size
         // aggregation job, one extra report (which will be added to the min-size aggregation job).
         // In another batch, create enough reports to fill a min-size aggregation job. The two
         // batches shouldn't have any aggregation jobs in common since we can fill our aggregation
         // jobs without overlap.
-        let vdaf = Arc::new(Prio3::new_count(2).unwrap());
+        let vdaf = Prio3::new_count(2).unwrap();
         let helper_hpke_keypair = HpkeKeypair::test();
 
         let first_report_time = clock.now().to_time(task.time_precision());
         let second_report_time = first_report_time
             .add_duration(&janus_messages::Duration::ONE)
             .unwrap();
-        let reports: Arc<Vec<_>> = Arc::new(
-            iter::repeat_n(
-                first_report_time,
-                2 * MAX_AGGREGATION_JOB_SIZE + MIN_AGGREGATION_JOB_SIZE + 1,
+        let reports: Vec<_> = iter::repeat_n(
+            first_report_time,
+            2 * MAX_AGGREGATION_JOB_SIZE + MIN_AGGREGATION_JOB_SIZE + 1,
+        )
+        .chain(iter::repeat_n(second_report_time, MIN_AGGREGATION_JOB_SIZE))
+        .map(|report_time| {
+            let report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
+            let transcript = run_vdaf(
+                &vdaf,
+                task.id(),
+                task.vdaf_verify_key().unwrap().as_bytes(),
+                &(),
+                report_metadata.id(),
+                &false,
+            );
+            LeaderStoredReport::generate(
+                *task.id(),
+                task.task_configuration(),
+                report_metadata,
+                helper_hpke_keypair.config(),
+                Vec::new(),
+                &transcript,
             )
-            .chain(iter::repeat_n(second_report_time, MIN_AGGREGATION_JOB_SIZE))
-            .map(|report_time| {
-                let report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
-                let transcript = run_vdaf(
-                    vdaf.as_ref(),
-                    task.id(),
-                    task.vdaf_verify_key().unwrap().as_bytes(),
-                    &(),
-                    report_metadata.id(),
-                    &false,
-                );
-                LeaderStoredReport::generate(
-                    *task.id(),
-                    task.task_configuration(),
-                    report_metadata,
-                    helper_hpke_keypair.config(),
-                    Vec::new(),
-                    &transcript,
-                )
-            })
-            .collect(),
-        );
+        })
+        .collect();
         let all_report_ids: HashSet<ReportId> = reports
             .iter()
             .map(|report| *report.metadata().id())
             .collect();
 
         ds.run_unnamed_tx(|tx| {
-            let task = Arc::clone(&task);
-            let reports = Arc::clone(&reports);
+            let task = task.clone();
+            let reports = reports.clone();
 
             Box::pin(async move {
                 tx.put_aggregator_task(&task).await.unwrap();
-                for report in reports.iter() {
+                for report in &reports {
                     tx.put_client_report(report).await.unwrap();
                 }
                 Ok(())
@@ -1217,38 +1183,36 @@ mod tests {
             janus_messages::Duration::ONE,
         ));
         Arc::clone(&job_creator)
-            .create_aggregation_jobs_for_task(Arc::clone(&task))
+            .create_aggregation_jobs_for_task(&task)
             .await
             .unwrap();
 
         // Verify.
-        let want_ra_states: Arc<HashMap<_, _>> = Arc::new(
-            reports
-                .iter()
-                .map(|report| {
-                    (
-                        (*report.metadata().id(), ()),
-                        report
-                            .as_leader_init_report_aggregation(random(), 0)
-                            .state()
-                            .clone(),
-                    )
-                })
-                .collect(),
-        );
+        let want_ra_states: HashMap<_, _> = reports
+            .iter()
+            .map(|report| {
+                (
+                    (*report.metadata().id(), ()),
+                    report
+                        .as_leader_init_report_aggregation(random(), 0)
+                        .state()
+                        .clone(),
+                )
+            })
+            .collect();
         let (agg_jobs, mut batch_aggregations) = job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let task = Arc::clone(&task);
-                let vdaf = Arc::clone(&vdaf);
-                let want_ra_states = Arc::clone(&want_ra_states);
+                let task = task.clone();
+                let vdaf = vdaf.clone();
+                let want_ra_states = want_ra_states.clone();
 
                 Box::pin(async move {
                     Ok(read_and_verify_aggregate_info_for_task::<
                         VERIFY_KEY_LENGTH_PRIO3,
                         TimeInterval,
                         _,
-                    >(tx, vdaf.as_ref(), task.id(), want_ra_states.as_ref())
+                    >(tx, &vdaf, task.id(), &want_ra_states)
                     .await)
                 })
             })
@@ -1329,61 +1293,59 @@ mod tests {
         let clock = MockClock::default();
         let ephemeral_datastore = ephemeral_datastore().await;
         let ds = ephemeral_datastore.datastore(clock.clone()).await;
-        let task = Arc::new(
-            TaskBuilder::new(
-                TaskBatchMode::TimeInterval,
-                AggregationMode::Synchronous,
-                VdafInstance::Prio3Count,
-            )
-            .build()
-            .leader_view()
-            .unwrap(),
-        );
+        let task = TaskBuilder::new(
+            TaskBatchMode::TimeInterval,
+            AggregationMode::Synchronous,
+            VdafInstance::Prio3Count,
+        )
+        .build()
+        .leader_view()
+        .unwrap();
 
         let report_time = clock.now().to_time(task.time_precision());
         let batch_identifier = TimeInterval::to_batch_identifier(&(), &report_time).unwrap();
-        let vdaf = Arc::new(Prio3::new_count(2).unwrap());
+        let vdaf = Prio3::new_count(2).unwrap();
         let helper_hpke_keypair = HpkeKeypair::test();
 
         let first_report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
         let first_transcript = run_vdaf(
-            vdaf.as_ref(),
+            &vdaf,
             task.id(),
             task.vdaf_verify_key().unwrap().as_bytes(),
             &(),
             first_report_metadata.id(),
             &false,
         );
-        let first_report = Arc::new(LeaderStoredReport::generate(
+        let first_report = LeaderStoredReport::generate(
             *task.id(),
             task.task_configuration(),
             first_report_metadata,
             helper_hpke_keypair.config(),
             Vec::new(),
             &first_transcript,
-        ));
+        );
 
         let second_report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
         let second_transcript = run_vdaf(
-            vdaf.as_ref(),
+            &vdaf,
             task.id(),
             task.vdaf_verify_key().unwrap().as_bytes(),
             &(),
             second_report_metadata.id(),
             &false,
         );
-        let second_report = Arc::new(LeaderStoredReport::generate(
+        let second_report = LeaderStoredReport::generate(
             *task.id(),
             task.task_configuration(),
             second_report_metadata,
             helper_hpke_keypair.config(),
             Vec::new(),
             &second_transcript,
-        ));
+        );
 
         ds.run_unnamed_tx(|tx| {
-            let task = Arc::clone(&task);
-            let first_report = Arc::clone(&first_report);
+            let task = task.clone();
+            let first_report = first_report.clone();
 
             Box::pin(async move {
                 tx.put_aggregator_task(&task).await.unwrap();
@@ -1407,25 +1369,25 @@ mod tests {
             janus_messages::Duration::ONE,
         ));
         Arc::clone(&job_creator)
-            .create_aggregation_jobs_for_task(Arc::clone(&task))
+            .create_aggregation_jobs_for_task(&task)
             .await
             .unwrap();
 
         // Verify -- we haven't received enough reports yet, so we don't create anything.
-        let want_ra_states: Arc<HashMap<_, _>> = Arc::new(HashMap::new());
+        let want_ra_states = HashMap::new();
         let (agg_jobs, batch_aggregations) = job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let task = Arc::clone(&task);
-                let vdaf = Arc::clone(&vdaf);
-                let want_ra_states = Arc::clone(&want_ra_states);
+                let task = task.clone();
+                let vdaf = vdaf.clone();
+                let want_ra_states = want_ra_states.clone();
 
                 Box::pin(async move {
                     Ok(read_and_verify_aggregate_info_for_task::<
                         VERIFY_KEY_LENGTH_PRIO3,
                         TimeInterval,
                         _,
-                    >(tx, vdaf.as_ref(), task.id(), want_ra_states.as_ref())
+                    >(tx, &vdaf, task.id(), &want_ra_states)
                     .await)
                 })
             })
@@ -1438,7 +1400,7 @@ mod tests {
         job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let second_report = Arc::clone(&second_report);
+                let second_report = second_report.clone();
 
                 Box::pin(async move {
                     tx.put_client_report(&second_report).await.unwrap();
@@ -1450,38 +1412,36 @@ mod tests {
 
         // Run.
         Arc::clone(&job_creator)
-            .create_aggregation_jobs_for_task(Arc::clone(&task))
+            .create_aggregation_jobs_for_task(&task)
             .await
             .unwrap();
 
         // Verify -- the additional report we wrote allows an aggregation job to be created.
-        let want_ra_states: Arc<HashMap<_, _>> = Arc::new(
-            [&first_report, &second_report]
-                .iter()
-                .map(|report| {
-                    (
-                        (*report.metadata().id(), ()),
-                        report
-                            .as_leader_init_report_aggregation(random(), 0)
-                            .state()
-                            .clone(),
-                    )
-                })
-                .collect(),
-        );
+        let want_ra_states: HashMap<_, _> = [&first_report, &second_report]
+            .iter()
+            .map(|report| {
+                (
+                    (*report.metadata().id(), ()),
+                    report
+                        .as_leader_init_report_aggregation(random(), 0)
+                        .state()
+                        .clone(),
+                )
+            })
+            .collect();
         let (agg_jobs, batch_aggregations) = job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let task = Arc::clone(&task);
-                let vdaf = Arc::clone(&vdaf);
-                let want_ra_states = Arc::clone(&want_ra_states);
+                let task = task.clone();
+                let vdaf = vdaf.clone();
+                let want_ra_states = want_ra_states.clone();
 
                 Box::pin(async move {
                     Ok(read_and_verify_aggregate_info_for_task::<
                         VERIFY_KEY_LENGTH_PRIO3,
                         TimeInterval,
                         _,
-                    >(tx, vdaf.as_ref(), task.id(), want_ra_states.as_ref())
+                    >(tx, &vdaf, task.id(), &want_ra_states)
                     .await)
                 })
             })
@@ -1530,45 +1490,43 @@ mod tests {
         let clock = MockClock::default();
         let ephemeral_datastore = ephemeral_datastore().await;
         let ds = ephemeral_datastore.datastore(clock.clone()).await;
-        let task = Arc::new(
-            TaskBuilder::new(
-                TaskBatchMode::TimeInterval,
-                AggregationMode::Synchronous,
-                VdafInstance::Prio3Count,
-            )
-            .build()
-            .leader_view()
-            .unwrap(),
-        );
+        let task = TaskBuilder::new(
+            TaskBatchMode::TimeInterval,
+            AggregationMode::Synchronous,
+            VdafInstance::Prio3Count,
+        )
+        .build()
+        .leader_view()
+        .unwrap();
         let late_report_grace_period = TimePrecision::from_hours(24);
         assert!(late_report_grace_period >= *task.time_precision());
 
         let report_time = clock.now().to_time(task.time_precision());
         let batch_identifier = TimeInterval::to_batch_identifier(&(), &report_time).unwrap();
-        let vdaf = Arc::new(Prio3::new_count(2).unwrap());
+        let vdaf = Prio3::new_count(2).unwrap();
         let helper_hpke_keypair = HpkeKeypair::test();
 
         let report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
         let transcript = run_vdaf(
-            vdaf.as_ref(),
+            &vdaf,
             task.id(),
             task.vdaf_verify_key().unwrap().as_bytes(),
             &(),
             report_metadata.id(),
             &false,
         );
-        let report = Arc::new(LeaderStoredReport::generate(
+        let report = LeaderStoredReport::generate(
             *task.id(),
             task.task_configuration(),
             report_metadata,
             helper_hpke_keypair.config(),
             Vec::new(),
             &transcript,
-        ));
+        );
 
         ds.run_unnamed_tx(|tx| {
-            let task = Arc::clone(&task);
-            let report = Arc::clone(&report);
+            let task = task.clone();
+            let report = report.clone();
 
             Box::pin(async move {
                 tx.put_aggregator_task(&task).await.unwrap();
@@ -1592,25 +1550,25 @@ mod tests {
             janus_messages::Duration::ONE,
         ));
         Arc::clone(&job_creator)
-            .create_aggregation_jobs_for_task(Arc::clone(&task))
+            .create_aggregation_jobs_for_task(&task)
             .await
             .unwrap();
 
         // Verify -- we haven't received enough reports yet, so we don't create anything.
-        let want_ra_states = Arc::new(HashMap::new());
+        let want_ra_states = HashMap::new();
         let (agg_jobs, batch_aggregations) = job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let task = Arc::clone(&task);
-                let vdaf = Arc::clone(&vdaf);
-                let want_ra_states = Arc::clone(&want_ra_states);
+                let task = task.clone();
+                let vdaf = vdaf.clone();
+                let want_ra_states = want_ra_states.clone();
 
                 Box::pin(async move {
                     Ok(read_and_verify_aggregate_info_for_task::<
                         VERIFY_KEY_LENGTH_PRIO3,
                         TimeInterval,
                         _,
-                    >(tx, vdaf.as_ref(), task.id(), want_ra_states.as_ref())
+                    >(tx, &vdaf, task.id(), &want_ra_states)
                     .await)
                 })
             })
@@ -1624,31 +1582,31 @@ mod tests {
 
         // Run.
         Arc::clone(&job_creator)
-            .create_aggregation_jobs_for_task(Arc::clone(&task))
+            .create_aggregation_jobs_for_task(&task)
             .await
             .unwrap();
 
         // Verify -- waiting until the grace period passes allows an aggregation job to be created.
-        let want_ra_states = Arc::new(HashMap::from([(
+        let want_ra_states = HashMap::from([(
             (*report.metadata().id(), ()),
             report
                 .as_leader_init_report_aggregation(random(), 0)
                 .state()
                 .clone(),
-        )]));
+        )]);
         let (agg_jobs, batch_aggregations) = job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let task = Arc::clone(&task);
-                let vdaf = Arc::clone(&vdaf);
-                let want_ra_states = Arc::clone(&want_ra_states);
+                let task = task.clone();
+                let vdaf = vdaf.clone();
+                let want_ra_states = want_ra_states.clone();
 
                 Box::pin(async move {
                     Ok(read_and_verify_aggregate_info_for_task::<
                         VERIFY_KEY_LENGTH_PRIO3,
                         TimeInterval,
                         _,
-                    >(tx, vdaf.as_ref(), task.id(), want_ra_states.as_ref())
+                    >(tx, &vdaf, task.id(), &want_ra_states)
                     .await)
                 })
             })
@@ -1694,53 +1652,49 @@ mod tests {
         const MIN_AGGREGATION_JOB_SIZE: usize = 50;
         const MAX_AGGREGATION_JOB_SIZE: usize = 60;
 
-        let task = Arc::new(
-            TaskBuilder::new(
-                TaskBatchMode::TimeInterval,
-                AggregationMode::Synchronous,
-                VdafInstance::Prio3Count,
-            )
-            .build()
-            .leader_view()
-            .unwrap(),
-        );
+        let task = TaskBuilder::new(
+            TaskBatchMode::TimeInterval,
+            AggregationMode::Synchronous,
+            VdafInstance::Prio3Count,
+        )
+        .build()
+        .leader_view()
+        .unwrap();
 
         // Create a min-size batch.
         let report_time = clock.now().to_time(task.time_precision());
-        let vdaf = Arc::new(Prio3::new_count(2).unwrap());
+        let vdaf = Prio3::new_count(2).unwrap();
         let helper_hpke_keypair = HpkeKeypair::test();
         let batch_identifier = TimeInterval::to_batch_identifier(&(), &report_time).unwrap();
-        let reports: Arc<Vec<_>> = Arc::new(
-            iter::repeat_with(|| {
-                let report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
-                let transcript = run_vdaf(
-                    vdaf.as_ref(),
-                    task.id(),
-                    task.vdaf_verify_key().unwrap().as_bytes(),
-                    &(),
-                    report_metadata.id(),
-                    &false,
-                );
-                LeaderStoredReport::generate(
-                    *task.id(),
-                    task.task_configuration(),
-                    report_metadata,
-                    helper_hpke_keypair.config(),
-                    Vec::new(),
-                    &transcript,
-                )
-            })
-            .take(2 * MAX_AGGREGATION_JOB_SIZE + MIN_AGGREGATION_JOB_SIZE + 1)
-            .collect(),
-        );
+        let reports: Vec<_> = iter::repeat_with(|| {
+            let report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
+            let transcript = run_vdaf(
+                &vdaf,
+                task.id(),
+                task.vdaf_verify_key().unwrap().as_bytes(),
+                &(),
+                report_metadata.id(),
+                &false,
+            );
+            LeaderStoredReport::generate(
+                *task.id(),
+                task.task_configuration(),
+                report_metadata,
+                helper_hpke_keypair.config(),
+                Vec::new(),
+                &transcript,
+            )
+        })
+        .take(2 * MAX_AGGREGATION_JOB_SIZE + MIN_AGGREGATION_JOB_SIZE + 1)
+        .collect();
         let all_report_ids: HashSet<ReportId> = reports
             .iter()
             .map(|report| *report.metadata().id())
             .collect();
 
         ds.run_unnamed_tx(|tx| {
-            let task = Arc::clone(&task);
-            let reports = Arc::clone(&reports);
+            let task = task.clone();
+            let reports = reports.clone();
 
             Box::pin(async move {
                 tx.put_aggregator_task(&task).await.unwrap();
@@ -1786,37 +1740,35 @@ mod tests {
             janus_messages::Duration::ONE,
         ));
         Arc::clone(&job_creator)
-            .create_aggregation_jobs_for_task(Arc::clone(&task))
+            .create_aggregation_jobs_for_task(&task)
             .await
             .unwrap();
 
         // Verify.
-        let want_ra_states: Arc<HashMap<_, _>> = Arc::new(
-            reports
-                .iter()
-                .map(|report| {
-                    (
-                        (*report.metadata().id(), ()),
-                        ReportAggregationState::Failed {
-                            report_error: ReportError::BatchCollected,
-                        },
-                    )
-                })
-                .collect(),
-        );
+        let want_ra_states: HashMap<_, _> = reports
+            .iter()
+            .map(|report| {
+                (
+                    (*report.metadata().id(), ()),
+                    ReportAggregationState::Failed {
+                        report_error: ReportError::BatchCollected,
+                    },
+                )
+            })
+            .collect();
         let (agg_jobs, batch_aggregations) = job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let task = Arc::clone(&task);
-                let vdaf = Arc::clone(&vdaf);
-                let want_ra_states = Arc::clone(&want_ra_states);
+                let task = task.clone();
+                let vdaf = vdaf.clone();
+                let want_ra_states = want_ra_states.clone();
 
                 Box::pin(async move {
                     Ok(read_and_verify_aggregate_info_for_task::<
                         VERIFY_KEY_LENGTH_PRIO3,
                         TimeInterval,
                         _,
-                    >(tx, vdaf.as_ref(), task.id(), want_ra_states.as_ref())
+                    >(tx, &vdaf, task.id(), &want_ra_states)
                     .await)
                 })
             })
@@ -1878,49 +1830,45 @@ mod tests {
         const MAX_AGGREGATION_JOB_SIZE: usize = 60;
         const MIN_BATCH_SIZE: usize = 200;
 
-        let task = Arc::new(
-            TaskBuilder::new(
-                TaskBatchMode::LeaderSelected {
-                    batch_time_window_size: None,
-                },
-                AggregationMode::Synchronous,
-                VdafInstance::Prio3Count,
-            )
-            .with_min_batch_size(MIN_BATCH_SIZE as u64)
-            .with_time_precision(TimePrecision::from_seconds(10))
-            .build()
-            .leader_view()
-            .unwrap(),
-        );
+        let task = TaskBuilder::new(
+            TaskBatchMode::LeaderSelected {
+                batch_time_window_size: None,
+            },
+            AggregationMode::Synchronous,
+            VdafInstance::Prio3Count,
+        )
+        .with_min_batch_size(MIN_BATCH_SIZE as u64)
+        .with_time_precision(TimePrecision::from_seconds(10))
+        .build()
+        .leader_view()
+        .unwrap();
 
         // Create 2 * MIN_BATCH_SIZE reports. We expect aggregation jobs to be created containing
         // these reports.
         let report_time = clock.now().to_time(task.time_precision());
-        let vdaf = Arc::new(Prio3::new_count(2).unwrap());
+        let vdaf = Prio3::new_count(2).unwrap();
         let helper_hpke_keypair = HpkeKeypair::test();
-        let reports: Arc<Vec<_>> = Arc::new(
-            iter::repeat_with(|| {
-                let report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
-                let transcript = run_vdaf(
-                    vdaf.as_ref(),
-                    task.id(),
-                    task.vdaf_verify_key().unwrap().as_bytes(),
-                    &(),
-                    report_metadata.id(),
-                    &false,
-                );
-                LeaderStoredReport::generate(
-                    *task.id(),
-                    task.task_configuration(),
-                    report_metadata,
-                    helper_hpke_keypair.config(),
-                    Vec::new(),
-                    &transcript,
-                )
-            })
-            .take(2 * MIN_BATCH_SIZE)
-            .collect(),
-        );
+        let reports: Vec<_> = iter::repeat_with(|| {
+            let report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
+            let transcript = run_vdaf(
+                &vdaf,
+                task.id(),
+                task.vdaf_verify_key().unwrap().as_bytes(),
+                &(),
+                report_metadata.id(),
+                &false,
+            );
+            LeaderStoredReport::generate(
+                *task.id(),
+                task.task_configuration(),
+                report_metadata,
+                helper_hpke_keypair.config(),
+                Vec::new(),
+                &transcript,
+            )
+        })
+        .take(2 * MIN_BATCH_SIZE)
+        .collect();
 
         let report_ids: HashSet<ReportId> = reports
             .iter()
@@ -1928,8 +1876,8 @@ mod tests {
             .collect();
 
         ds.run_unnamed_tx(|tx| {
-            let task = Arc::clone(&task);
-            let reports = Arc::clone(&reports);
+            let task = task.clone();
+            let reports = reports.clone();
 
             Box::pin(async move {
                 tx.put_aggregator_task(&task).await.unwrap();
@@ -1955,31 +1903,29 @@ mod tests {
             janus_messages::Duration::ONE,
         ));
         Arc::clone(&job_creator)
-            .create_aggregation_jobs_for_task(Arc::clone(&task))
+            .create_aggregation_jobs_for_task(&task)
             .await
             .unwrap();
 
         // Verify.
-        let want_ra_states: Arc<HashMap<_, _>> = Arc::new(
-            reports
-                .iter()
-                .map(|report| {
-                    (
-                        (*report.metadata().id(), ()),
-                        report
-                            .as_leader_init_report_aggregation(random(), 0)
-                            .state()
-                            .clone(),
-                    )
-                })
-                .collect(),
-        );
+        let want_ra_states: HashMap<_, _> = reports
+            .iter()
+            .map(|report| {
+                (
+                    (*report.metadata().id(), ()),
+                    report
+                        .as_leader_init_report_aggregation(random(), 0)
+                        .state()
+                        .clone(),
+                )
+            })
+            .collect();
         let (outstanding_batches, (agg_jobs, batch_aggregations)) = job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let task = Arc::clone(&task);
-                let vdaf = Arc::clone(&vdaf);
-                let want_ra_states = Arc::clone(&want_ra_states);
+                let task = task.clone();
+                let vdaf = vdaf.clone();
+                let want_ra_states = want_ra_states.clone();
 
                 Box::pin(async move {
                     Ok((
@@ -1990,9 +1936,7 @@ mod tests {
                             VERIFY_KEY_LENGTH_PRIO3,
                             LeaderSelected,
                             _,
-                        >(
-                            tx, vdaf.as_ref(), task.id(), want_ra_states.as_ref()
-                        )
+                        >(tx, &vdaf, task.id(), &want_ra_states)
                         .await,
                     ))
                 })
@@ -2079,56 +2023,52 @@ mod tests {
         const MAX_AGGREGATION_JOB_SIZE: usize = 60;
         const MIN_BATCH_SIZE: usize = 200;
 
-        let task = Arc::new(
-            TaskBuilder::new(
-                TaskBatchMode::LeaderSelected {
-                    batch_time_window_size: None,
-                },
-                AggregationMode::Synchronous,
-                VdafInstance::Prio3Count,
-            )
-            .with_min_batch_size(MIN_BATCH_SIZE as u64)
-            .build()
-            .leader_view()
-            .unwrap(),
-        );
+        let task = TaskBuilder::new(
+            TaskBatchMode::LeaderSelected {
+                batch_time_window_size: None,
+            },
+            AggregationMode::Synchronous,
+            VdafInstance::Prio3Count,
+        )
+        .with_min_batch_size(MIN_BATCH_SIZE as u64)
+        .build()
+        .leader_view()
+        .unwrap();
 
         // Create a small number of reports. No batches or aggregation jobs should be created, and
         // the reports should remain "unaggregated".
         let report_time = clock.now().to_time(task.time_precision());
-        let vdaf = Arc::new(Prio3::new_count(2).unwrap());
+        let vdaf = Prio3::new_count(2).unwrap();
         let helper_hpke_keypair = HpkeKeypair::test();
-        let reports: Arc<Vec<_>> = Arc::new(
-            iter::repeat_with(|| {
-                let report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
-                let transcript = run_vdaf(
-                    vdaf.as_ref(),
-                    task.id(),
-                    task.vdaf_verify_key().unwrap().as_bytes(),
-                    &(),
-                    report_metadata.id(),
-                    &false,
-                );
-                LeaderStoredReport::generate(
-                    *task.id(),
-                    task.task_configuration(),
-                    report_metadata,
-                    helper_hpke_keypair.config(),
-                    Vec::new(),
-                    &transcript,
-                )
-            })
-            .take(5)
-            .collect(),
-        );
+        let reports: Vec<_> = iter::repeat_with(|| {
+            let report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
+            let transcript = run_vdaf(
+                &vdaf,
+                task.id(),
+                task.vdaf_verify_key().unwrap().as_bytes(),
+                &(),
+                report_metadata.id(),
+                &false,
+            );
+            LeaderStoredReport::generate(
+                *task.id(),
+                task.task_configuration(),
+                report_metadata,
+                helper_hpke_keypair.config(),
+                Vec::new(),
+                &transcript,
+            )
+        })
+        .take(5)
+        .collect();
 
         ds.run_unnamed_tx(|tx| {
-            let task = Arc::clone(&task);
-            let reports = Arc::clone(&reports);
+            let task = task.clone();
+            let reports = reports.clone();
 
             Box::pin(async move {
                 tx.put_aggregator_task(&task).await.unwrap();
-                for report in reports.iter() {
+                for report in &reports {
                     tx.put_client_report(report).await.unwrap();
                 }
                 Ok(())
@@ -2150,31 +2090,30 @@ mod tests {
             janus_messages::Duration::ONE,
         ));
         Arc::clone(&job_creator)
-            .create_aggregation_jobs_for_task(Arc::clone(&task))
+            .create_aggregation_jobs_for_task(&task)
             .await
             .unwrap();
 
         // Verify.
-        let want_ra_states: Arc<HashMap<_, _>> = Arc::new(
-            reports
-                .iter()
-                .map(|report| {
-                    (
-                        (*report.metadata().id(), ()),
-                        report
-                            .as_leader_init_report_aggregation(random(), 0)
-                            .state()
-                            .clone(),
-                    )
-                })
-                .collect(),
-        );
+        let want_ra_states: HashMap<_, _> = reports
+            .iter()
+            .map(|report| {
+                (
+                    (*report.metadata().id(), ()),
+                    report
+                        .as_leader_init_report_aggregation(random(), 0)
+                        .state()
+                        .clone(),
+                )
+            })
+            .collect();
+
         let (outstanding_batches, (agg_jobs, batches)) = job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let task = Arc::clone(&task);
-                let vdaf = Arc::clone(&vdaf);
-                let want_ra_states = Arc::clone(&want_ra_states);
+                let task = task.clone();
+                let vdaf = vdaf.clone();
+                let want_ra_states = want_ra_states.clone();
 
                 Box::pin(async move {
                     Ok((
@@ -2185,9 +2124,7 @@ mod tests {
                             VERIFY_KEY_LENGTH_PRIO3,
                             LeaderSelected,
                             _,
-                        >(
-                            tx, vdaf.as_ref(), task.id(), want_ra_states.as_ref()
-                        )
+                        >(tx, &vdaf, task.id(), &want_ra_states)
                         .await,
                     ))
                 })
@@ -2201,32 +2138,29 @@ mod tests {
         assert_eq!(batches.len(), 0);
 
         // Confirm the reports are still available.
-        let report_count = job_creator
-            .datastore
-            .run_unnamed_tx(|tx| {
-                let task = Arc::clone(&task);
+        let report_count =
+            job_creator
+                .datastore
+                .run_unnamed_tx(|tx| {
+                    let task = task.clone();
 
-                Box::pin(async move {
-                    let report_ids = tx
-                        .get_unaggregated_client_reports_for_task(task.id(), 5000)
+                    Box::pin(async move {
+                        let reports = tx
+                            .get_unaggregated_client_reports_for_task(task.id(), 5000)
+                            .await
+                            .unwrap();
+
+                        try_join_all(reports.iter().map(|report| {
+                            tx.mark_report_unaggregated(task.id(), report.report_id())
+                        }))
                         .await
-                        .unwrap()
-                        .into_iter()
-                        .map(|report| *report.report_id())
-                        .collect::<Vec<_>>();
+                        .unwrap();
 
-                    try_join_all(
-                        report_ids
-                            .iter()
-                            .map(|report_id| tx.mark_report_unaggregated(task.id(), report_id)),
-                    )
-                    .await
-                    .unwrap();
-                    Ok(report_ids.len())
+                        Ok(reports.len())
+                    })
                 })
-            })
-            .await
-            .unwrap();
+                .await
+                .unwrap();
         assert_eq!(report_count, 5);
     }
 
@@ -2243,49 +2177,45 @@ mod tests {
         const MAX_AGGREGATION_JOB_SIZE: usize = 60;
         const MIN_BATCH_SIZE: usize = 200;
 
-        let task = Arc::new(
-            TaskBuilder::new(
-                TaskBatchMode::LeaderSelected {
-                    batch_time_window_size: None,
-                },
-                AggregationMode::Synchronous,
-                VdafInstance::Prio3Count,
-            )
-            .with_min_batch_size(MIN_BATCH_SIZE as u64)
-            .with_time_precision(TimePrecision::from_seconds(10))
-            .build()
-            .leader_view()
-            .unwrap(),
-        );
+        let task = TaskBuilder::new(
+            TaskBatchMode::LeaderSelected {
+                batch_time_window_size: None,
+            },
+            AggregationMode::Synchronous,
+            VdafInstance::Prio3Count,
+        )
+        .with_min_batch_size(MIN_BATCH_SIZE as u64)
+        .with_time_precision(TimePrecision::from_seconds(10))
+        .build()
+        .leader_view()
+        .unwrap();
 
         // Create enough reports to produce two batches, but not enough to meet the minimum number
         // of reports for the second batch.
         let report_time = clock.now().to_time(task.time_precision());
-        let vdaf = Arc::new(Prio3::new_count(2).unwrap());
+        let vdaf = Prio3::new_count(2).unwrap();
         let helper_hpke_keypair = HpkeKeypair::test();
-        let reports: Arc<Vec<_>> = Arc::new(
-            iter::repeat_with(|| {
-                let report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
-                let transcript = run_vdaf(
-                    vdaf.as_ref(),
-                    task.id(),
-                    task.vdaf_verify_key().unwrap().as_bytes(),
-                    &(),
-                    report_metadata.id(),
-                    &false,
-                );
-                LeaderStoredReport::generate(
-                    *task.id(),
-                    task.task_configuration(),
-                    report_metadata,
-                    helper_hpke_keypair.config(),
-                    Vec::new(),
-                    &transcript,
-                )
-            })
-            .take(2 * MIN_BATCH_SIZE - 1)
-            .collect(),
-        );
+        let reports: Vec<_> = iter::repeat_with(|| {
+            let report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
+            let transcript = run_vdaf(
+                &vdaf,
+                task.id(),
+                task.vdaf_verify_key().unwrap().as_bytes(),
+                &(),
+                report_metadata.id(),
+                &false,
+            );
+            LeaderStoredReport::generate(
+                *task.id(),
+                task.task_configuration(),
+                report_metadata,
+                helper_hpke_keypair.config(),
+                Vec::new(),
+                &transcript,
+            )
+        })
+        .take(2 * MIN_BATCH_SIZE - 1)
+        .collect();
 
         let mut report_ids: HashSet<_> = reports
             .iter()
@@ -2293,12 +2223,12 @@ mod tests {
             .collect();
 
         ds.run_unnamed_tx(|tx| {
-            let task = Arc::clone(&task);
-            let reports = Arc::clone(&reports);
+            let task = task.clone();
+            let reports = reports.clone();
 
             Box::pin(async move {
                 tx.put_aggregator_task(&task).await.unwrap();
-                for report in reports.iter() {
+                for report in &reports {
                     tx.put_client_report(report).await.unwrap();
                 }
                 Ok(())
@@ -2320,31 +2250,30 @@ mod tests {
             janus_messages::Duration::ONE,
         ));
         Arc::clone(&job_creator)
-            .create_aggregation_jobs_for_task(Arc::clone(&task))
+            .create_aggregation_jobs_for_task(&task)
             .await
             .unwrap();
 
         // Verify.
-        let want_ra_states: Arc<HashMap<_, _>> = Arc::new(
-            reports
-                .iter()
-                .map(|report| {
-                    (
-                        (*report.metadata().id(), ()),
-                        report
-                            .as_leader_init_report_aggregation(random(), 0)
-                            .state()
-                            .clone(),
-                    )
-                })
-                .collect(),
-        );
+        let want_ra_states: HashMap<_, _> = reports
+            .iter()
+            .map(|report| {
+                (
+                    (*report.metadata().id(), ()),
+                    report
+                        .as_leader_init_report_aggregation(random(), 0)
+                        .state()
+                        .clone(),
+                )
+            })
+            .collect();
+
         let (outstanding_batches, (agg_jobs, _batches)) = job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let task = Arc::clone(&task);
-                let vdaf = Arc::clone(&vdaf);
-                let want_ra_states = Arc::clone(&want_ra_states);
+                let task = task.clone();
+                let vdaf = vdaf.clone();
+                let want_ra_states = want_ra_states.clone();
 
                 Box::pin(async move {
                     Ok((
@@ -2355,9 +2284,7 @@ mod tests {
                             VERIFY_KEY_LENGTH_PRIO3,
                             LeaderSelected,
                             _,
-                        >(
-                            tx, vdaf.as_ref(), task.id(), want_ra_states.as_ref()
-                        )
+                        >(tx, &vdaf, task.id(), &want_ra_states)
                         .await,
                     ))
                 })
@@ -2382,27 +2309,27 @@ mod tests {
         // Add one more report.
         let last_report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
         let last_transcript = run_vdaf(
-            vdaf.as_ref(),
+            &vdaf,
             task.id(),
             task.vdaf_verify_key().unwrap().as_bytes(),
             &(),
             last_report_metadata.id(),
             &false,
         );
-        let last_report = Arc::new(LeaderStoredReport::generate(
+        let last_report = LeaderStoredReport::generate(
             *task.id(),
             task.task_configuration(),
             last_report_metadata,
             helper_hpke_keypair.config(),
             Vec::new(),
             &last_transcript,
-        ));
+        );
 
         report_ids.insert(*last_report.metadata().id());
         job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let last_report = Arc::clone(&last_report);
+                let last_report = last_report.clone();
 
                 Box::pin(async move {
                     tx.put_client_report(&last_report).await.unwrap();
@@ -2414,33 +2341,31 @@ mod tests {
 
         // Run again.
         Arc::clone(&job_creator)
-            .create_aggregation_jobs_for_task(Arc::clone(&task))
+            .create_aggregation_jobs_for_task(&task)
             .await
             .unwrap();
 
         // Verify.
-        let want_ra_states: Arc<HashMap<_, _>> = Arc::new(
-            reports
-                .iter()
-                .chain([last_report.as_ref()])
-                .map(|report| {
-                    (
-                        (*report.metadata().id(), ()),
-                        report
-                            .as_leader_init_report_aggregation(random(), 0)
-                            .state()
-                            .clone(),
-                    )
-                })
-                .collect(),
-        );
+        let want_ra_states: HashMap<_, _> = reports
+            .iter()
+            .chain([&last_report])
+            .map(|report| {
+                (
+                    (*report.metadata().id(), ()),
+                    report
+                        .as_leader_init_report_aggregation(random(), 0)
+                        .state()
+                        .clone(),
+                )
+            })
+            .collect();
 
         let (outstanding_batches, (agg_jobs, _batches)) = job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let task = Arc::clone(&task);
-                let vdaf = Arc::clone(&vdaf);
-                let want_ra_states = Arc::clone(&want_ra_states);
+                let task = task.clone();
+                let vdaf = vdaf.clone();
+                let want_ra_states = want_ra_states.clone();
 
                 Box::pin(async move {
                     Ok((
@@ -2451,9 +2376,7 @@ mod tests {
                             VERIFY_KEY_LENGTH_PRIO3,
                             LeaderSelected,
                             _,
-                        >(
-                            tx, vdaf.as_ref(), task.id(), want_ra_states.as_ref()
-                        )
+                        >(tx, &vdaf, task.id(), &want_ra_states)
                         .await,
                     ))
                 })
@@ -2508,48 +2431,44 @@ mod tests {
         const MAX_AGGREGATION_JOB_SIZE: usize = 60;
         const MIN_BATCH_SIZE: usize = 200;
 
-        let task = Arc::new(
-            TaskBuilder::new(
-                TaskBatchMode::LeaderSelected {
-                    batch_time_window_size: None,
-                },
-                AggregationMode::Synchronous,
-                VdafInstance::Prio3Count,
-            )
-            .with_min_batch_size(MIN_BATCH_SIZE as u64)
-            .build()
-            .leader_view()
-            .unwrap(),
-        );
+        let task = TaskBuilder::new(
+            TaskBatchMode::LeaderSelected {
+                batch_time_window_size: None,
+            },
+            AggregationMode::Synchronous,
+            VdafInstance::Prio3Count,
+        )
+        .with_min_batch_size(MIN_BATCH_SIZE as u64)
+        .build()
+        .leader_view()
+        .unwrap();
 
         // Create enough reports to produce two batches, and produce a non-maximum size aggregation
         // job with the remainder of the reports.
         let report_time = clock.now().to_time(task.time_precision());
-        let vdaf = Arc::new(Prio3::new_count(2).unwrap());
+        let vdaf = Prio3::new_count(2).unwrap();
         let helper_hpke_keypair = HpkeKeypair::test();
-        let reports: Arc<Vec<_>> = Arc::new(
-            iter::repeat_with(|| {
-                let report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
-                let transcript = run_vdaf(
-                    vdaf.as_ref(),
-                    task.id(),
-                    task.vdaf_verify_key().unwrap().as_bytes(),
-                    &(),
-                    report_metadata.id(),
-                    &false,
-                );
-                LeaderStoredReport::generate(
-                    *task.id(),
-                    task.task_configuration(),
-                    report_metadata,
-                    helper_hpke_keypair.config(),
-                    Vec::new(),
-                    &transcript,
-                )
-            })
-            .take(MIN_BATCH_SIZE + MIN_AGGREGATION_JOB_SIZE + 5)
-            .collect(),
-        );
+        let reports: Vec<_> = iter::repeat_with(|| {
+            let report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
+            let transcript = run_vdaf(
+                &vdaf,
+                task.id(),
+                task.vdaf_verify_key().unwrap().as_bytes(),
+                &(),
+                report_metadata.id(),
+                &false,
+            );
+            LeaderStoredReport::generate(
+                *task.id(),
+                task.task_configuration(),
+                report_metadata,
+                helper_hpke_keypair.config(),
+                Vec::new(),
+                &transcript,
+            )
+        })
+        .take(MIN_BATCH_SIZE + MIN_AGGREGATION_JOB_SIZE + 5)
+        .collect();
 
         let mut report_ids: HashSet<ReportId> = reports
             .iter()
@@ -2557,12 +2476,12 @@ mod tests {
             .collect();
 
         ds.run_unnamed_tx(|tx| {
-            let task = Arc::clone(&task);
-            let reports = Arc::clone(&reports);
+            let task = task.clone();
+            let reports = reports.clone();
 
             Box::pin(async move {
                 tx.put_aggregator_task(&task).await.unwrap();
-                for report in reports.iter() {
+                for report in &reports {
                     tx.put_client_report(report).await.unwrap();
                 }
                 Ok(())
@@ -2584,31 +2503,30 @@ mod tests {
             janus_messages::Duration::ONE,
         ));
         Arc::clone(&job_creator)
-            .create_aggregation_jobs_for_task(Arc::clone(&task))
+            .create_aggregation_jobs_for_task(&task)
             .await
             .unwrap();
 
         // Verify.
-        let want_ra_states: Arc<HashMap<_, _>> = Arc::new(
-            reports
-                .iter()
-                .map(|report| {
-                    (
-                        (*report.metadata().id(), ()),
-                        report
-                            .as_leader_init_report_aggregation(random(), 0)
-                            .state()
-                            .clone(),
-                    )
-                })
-                .collect(),
-        );
+        let want_ra_states: HashMap<_, _> = reports
+            .iter()
+            .map(|report| {
+                (
+                    (*report.metadata().id(), ()),
+                    report
+                        .as_leader_init_report_aggregation(random(), 0)
+                        .state()
+                        .clone(),
+                )
+            })
+            .collect();
+
         let (outstanding_batches, (agg_jobs, _batches)) = job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let task = Arc::clone(&task);
-                let vdaf = Arc::clone(&vdaf);
-                let want_ra_states = Arc::clone(&want_ra_states);
+                let task = task.clone();
+                let vdaf = vdaf.clone();
+                let want_ra_states = want_ra_states.clone();
 
                 Box::pin(async move {
                     Ok((
@@ -2619,9 +2537,7 @@ mod tests {
                             VERIFY_KEY_LENGTH_PRIO3,
                             LeaderSelected,
                             _,
-                        >(
-                            tx, vdaf.as_ref(), task.id(), want_ra_states.as_ref()
-                        )
+                        >(tx, &vdaf, task.id(), &want_ra_states)
                         .await,
                     ))
                 })
@@ -2645,34 +2561,32 @@ mod tests {
 
         // Add more reports, enough to allow creating a second intermediate-sized aggregation job in
         // the existing outstanding batch.
-        let new_reports: Arc<Vec<_>> = Arc::new(
-            iter::repeat_with(|| {
-                let report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
-                let transcript = run_vdaf(
-                    vdaf.as_ref(),
-                    task.id(),
-                    task.vdaf_verify_key().unwrap().as_bytes(),
-                    &(),
-                    report_metadata.id(),
-                    &false,
-                );
-                LeaderStoredReport::generate(
-                    *task.id(),
-                    task.task_configuration(),
-                    report_metadata,
-                    helper_hpke_keypair.config(),
-                    Vec::new(),
-                    &transcript,
-                )
-            })
-            .take(MIN_AGGREGATION_JOB_SIZE + 5)
-            .collect(),
-        );
+        let new_reports: Vec<_> = iter::repeat_with(|| {
+            let report_metadata = ReportMetadata::new(random(), report_time, Vec::new());
+            let transcript = run_vdaf(
+                &vdaf,
+                task.id(),
+                task.vdaf_verify_key().unwrap().as_bytes(),
+                &(),
+                report_metadata.id(),
+                &false,
+            );
+            LeaderStoredReport::generate(
+                *task.id(),
+                task.task_configuration(),
+                report_metadata,
+                helper_hpke_keypair.config(),
+                Vec::new(),
+                &transcript,
+            )
+        })
+        .take(MIN_AGGREGATION_JOB_SIZE + 5)
+        .collect();
         report_ids.extend(new_reports.iter().map(|report| *report.metadata().id()));
         job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let new_reports = Arc::clone(&new_reports);
+                let new_reports = new_reports.clone();
 
                 Box::pin(async move {
                     for report in new_reports.iter() {
@@ -2686,33 +2600,31 @@ mod tests {
 
         // Run again.
         Arc::clone(&job_creator)
-            .create_aggregation_jobs_for_task(Arc::clone(&task))
+            .create_aggregation_jobs_for_task(&task)
             .await
             .unwrap();
 
         // Verify.
-        let want_ra_states: Arc<HashMap<_, _>> = Arc::new(
-            reports
-                .iter()
-                .chain(new_reports.as_ref())
-                .map(|report| {
-                    (
-                        (*report.metadata().id(), ()),
-                        report
-                            .as_leader_init_report_aggregation(random(), 0)
-                            .state()
-                            .clone(),
-                    )
-                })
-                .collect(),
-        );
+        let want_ra_states: HashMap<_, _> = reports
+            .iter()
+            .chain(&new_reports)
+            .map(|report| {
+                (
+                    (*report.metadata().id(), ()),
+                    report
+                        .as_leader_init_report_aggregation(random(), 0)
+                        .state()
+                        .clone(),
+                )
+            })
+            .collect();
 
         let (outstanding_batches, (agg_jobs, _batches)) = job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let task = Arc::clone(&task);
-                let vdaf = Arc::clone(&vdaf);
-                let want_ra_states = Arc::clone(&want_ra_states);
+                let task = task.clone();
+                let vdaf = vdaf.clone();
+                let want_ra_states = want_ra_states.clone();
 
                 Box::pin(async move {
                     Ok((
@@ -2723,9 +2635,7 @@ mod tests {
                             VERIFY_KEY_LENGTH_PRIO3,
                             LeaderSelected,
                             _,
-                        >(
-                            tx, vdaf.as_ref(), task.id(), want_ra_states.as_ref()
-                        )
+                        >(tx, &vdaf, task.id(), &want_ra_states)
                         .await,
                     ))
                 })
@@ -2782,20 +2692,18 @@ mod tests {
         let time_precision = TimePrecision::from_seconds(3600);
         let batch_time_window_size = janus_messages::Duration::from_hours(24, &time_precision);
 
-        let task = Arc::new(
-            TaskBuilder::new(
-                TaskBatchMode::LeaderSelected {
-                    batch_time_window_size: Some(batch_time_window_size),
-                },
-                AggregationMode::Synchronous,
-                VdafInstance::Prio3Count,
-            )
-            .with_time_precision(time_precision)
-            .with_min_batch_size(MIN_BATCH_SIZE as u64)
-            .build()
-            .leader_view()
-            .unwrap(),
-        );
+        let task = TaskBuilder::new(
+            TaskBatchMode::LeaderSelected {
+                batch_time_window_size: Some(batch_time_window_size),
+            },
+            AggregationMode::Synchronous,
+            VdafInstance::Prio3Count,
+        )
+        .with_time_precision(time_precision)
+        .with_min_batch_size(MIN_BATCH_SIZE as u64)
+        .build()
+        .leader_view()
+        .unwrap();
 
         // Create 2 * MIN_BATCH_SIZE reports in two different time buckets.
         let now_time = clock.now().to_time(&time_precision);
@@ -2806,7 +2714,7 @@ mod tests {
         // Compute the bucketed time bucket starts for querying outstanding batches
         let bucket_time_1 = report_time_1.to_batch_interval_start(batch_time_window_size);
         let bucket_time_2 = report_time_2.to_batch_interval_start(batch_time_window_size);
-        let vdaf = Arc::new(Prio3::new_count(2).unwrap());
+        let vdaf = Prio3::new_count(2).unwrap();
         let helper_hpke_keypair = HpkeKeypair::test();
 
         let mut reports = Vec::new();
@@ -2814,7 +2722,7 @@ mod tests {
             iter::repeat_with(|| {
                 let report_metadata = ReportMetadata::new(random(), report_time_1, Vec::new());
                 let transcript = run_vdaf(
-                    vdaf.as_ref(),
+                    &vdaf,
                     task.id(),
                     task.vdaf_verify_key().unwrap().as_bytes(),
                     &(),
@@ -2836,7 +2744,7 @@ mod tests {
             iter::repeat_with(|| {
                 let report_metadata = ReportMetadata::new(random(), report_time_2, Vec::new());
                 let transcript = run_vdaf(
-                    vdaf.as_ref(),
+                    &vdaf,
                     task.id(),
                     task.vdaf_verify_key().unwrap().as_bytes(),
                     &(),
@@ -2854,7 +2762,6 @@ mod tests {
             })
             .take(2 * MIN_BATCH_SIZE),
         );
-        let reports = Arc::new(reports);
 
         let report_ids: HashSet<ReportId> = reports
             .iter()
@@ -2862,12 +2769,12 @@ mod tests {
             .collect();
 
         ds.run_unnamed_tx(|tx| {
-            let task = Arc::clone(&task);
-            let reports = Arc::clone(&reports);
+            let task = task.clone();
+            let reports = reports.clone();
 
             Box::pin(async move {
                 tx.put_aggregator_task(&task).await.unwrap();
-                for report in reports.iter() {
+                for report in &reports {
                     tx.put_client_report(report).await.unwrap();
                 }
                 Ok(())
@@ -2889,25 +2796,23 @@ mod tests {
             janus_messages::Duration::ONE,
         ));
         Arc::clone(&job_creator)
-            .create_aggregation_jobs_for_task(Arc::clone(&task))
+            .create_aggregation_jobs_for_task(&task)
             .await
             .unwrap();
 
         // Verify.
-        let want_ra_states: Arc<HashMap<_, _>> = Arc::new(
-            reports
-                .iter()
-                .map(|report| {
-                    (
-                        (*report.metadata().id(), ()),
-                        report
-                            .as_leader_init_report_aggregation(random(), 0)
-                            .state()
-                            .clone(),
-                    )
-                })
-                .collect(),
-        );
+        let want_ra_states: HashMap<_, _> = reports
+            .iter()
+            .map(|report| {
+                (
+                    (*report.metadata().id(), ()),
+                    report
+                        .as_leader_init_report_aggregation(random(), 0)
+                        .state()
+                        .clone(),
+                )
+            })
+            .collect();
         let (
             outstanding_batches_bucket_1,
             outstanding_batches_bucket_2,
@@ -2915,9 +2820,9 @@ mod tests {
         ) = job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let task = Arc::clone(&task);
-                let vdaf = Arc::clone(&vdaf);
-                let want_ra_states = Arc::clone(&want_ra_states);
+                let task = task.clone();
+                let vdaf = vdaf.clone();
+                let want_ra_states = want_ra_states.clone();
 
                 Box::pin(async move {
                     Ok((
@@ -2931,9 +2836,7 @@ mod tests {
                             VERIFY_KEY_LENGTH_PRIO3,
                             LeaderSelected,
                             _,
-                        >(
-                            tx, vdaf.as_ref(), task.id(), want_ra_states.as_ref()
-                        )
+                        >(tx, &vdaf, task.id(), &want_ra_states)
                         .await,
                     ))
                 })
@@ -3027,18 +2930,16 @@ mod tests {
         // performing the collection.
 
         let time_precision = TimePrecision::from_seconds(30);
-        let vdaf = Arc::new(dummy::Vdaf::new(1));
-        let task = Arc::new(
-            TaskBuilder::new(
-                TaskBatchMode::TimeInterval,
-                AggregationMode::Synchronous,
-                VdafInstance::Fake { rounds: 1 },
-            )
-            .with_time_precision(time_precision)
-            .build()
-            .leader_view()
-            .unwrap(),
-        );
+        let vdaf = dummy::Vdaf::new(1);
+        let task = TaskBuilder::new(
+            TaskBatchMode::TimeInterval,
+            AggregationMode::Synchronous,
+            VdafInstance::Fake { rounds: 1 },
+        )
+        .with_time_precision(time_precision)
+        .build()
+        .leader_view()
+        .unwrap();
 
         let first_aggregation_param = dummy::AggregationParam(11);
         let second_aggregation_param = dummy::AggregationParam(7);
@@ -3086,7 +2987,7 @@ mod tests {
 
         ds.run_unnamed_tx(|tx| {
             let (task, batch_1_reports, batch_2_reports) = (
-                Arc::clone(&task),
+                task.clone(),
                 batch_1_reports.clone(),
                 batch_2_reports.clone(),
             );
@@ -3116,10 +3017,7 @@ mod tests {
             janus_messages::Duration::from_seconds(3600, task.time_precision()),
         ));
         Arc::clone(&job_creator)
-            .create_aggregation_jobs_for_time_interval_task_with_param::<0, dummy::Vdaf>(
-                Arc::clone(&task),
-                Arc::clone(&vdaf),
-            )
+            .create_aggregation_jobs_for_time_interval_task_with_param::<0, _>(&task, vdaf.clone())
             .await
             .unwrap();
 
@@ -3128,10 +3026,10 @@ mod tests {
         let (agg_jobs, _) = job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let (task, vdaf) = (Arc::clone(&task), Arc::clone(&vdaf));
+                let (task, vdaf) = (task.clone(), vdaf.clone());
                 Box::pin(async move {
                     Ok(
-                        read_and_verify_aggregate_info_for_task::<0, TimeInterval, dummy::Vdaf>(
+                        read_and_verify_aggregate_info_for_task::<0, TimeInterval, _>(
                             tx,
                             &vdaf,
                             task.id(),
@@ -3148,7 +3046,7 @@ mod tests {
         job_creator
             .datastore
             .run_unnamed_tx(|tx| {
-                let task = Arc::clone(&task);
+                let task = task.clone();
                 Box::pin(async move {
                     // This will encompass the members of batch_1_reports.
                     tx.put_collection_job::<0, TimeInterval, dummy::Vdaf>(&CollectionJob::new(
@@ -3178,10 +3076,7 @@ mod tests {
 
         // Run again, this time it should create some aggregation jobs.
         Arc::clone(&job_creator)
-            .create_aggregation_jobs_for_time_interval_task_with_param::<0, dummy::Vdaf>(
-                Arc::clone(&task),
-                Arc::clone(&vdaf),
-            )
+            .create_aggregation_jobs_for_time_interval_task_with_param::<0, _>(&task, vdaf.clone())
             .await
             .unwrap();
 
@@ -3190,13 +3085,13 @@ mod tests {
             .datastore
             .run_unnamed_tx(|tx| {
                 let (task, vdaf, expected_report_aggregations) = (
-                    Arc::clone(&task),
-                    Arc::clone(&vdaf),
+                    task.clone(),
+                    vdaf.clone(),
                     expected_report_aggregations.clone(),
                 );
                 Box::pin(async move {
                     Ok(
-                        read_and_verify_aggregate_info_for_task::<0, TimeInterval, dummy::Vdaf>(
+                        read_and_verify_aggregate_info_for_task::<0, TimeInterval, _>(
                             tx,
                             &vdaf,
                             task.id(),
@@ -3244,10 +3139,7 @@ mod tests {
 
         // Run once more, and confirm that no further aggregation jobs are created.
         Arc::clone(&job_creator)
-            .create_aggregation_jobs_for_time_interval_task_with_param::<0, dummy::Vdaf>(
-                Arc::clone(&task),
-                Arc::clone(&vdaf),
-            )
+            .create_aggregation_jobs_for_time_interval_task_with_param::<0, _>(&task, vdaf.clone())
             .await
             .unwrap();
 
@@ -3257,13 +3149,13 @@ mod tests {
             .datastore
             .run_unnamed_tx(|tx| {
                 let (task, vdaf, expected_report_aggregations) = (
-                    Arc::clone(&task),
-                    Arc::clone(&vdaf),
+                    task.clone(),
+                    vdaf.clone(),
                     expected_report_aggregations.clone(),
                 );
                 Box::pin(async move {
                     Ok(
-                        read_and_verify_aggregate_info_for_task::<0, TimeInterval, dummy::Vdaf>(
+                        read_and_verify_aggregate_info_for_task::<0, TimeInterval, _>(
                             tx,
                             &vdaf,
                             task.id(),
