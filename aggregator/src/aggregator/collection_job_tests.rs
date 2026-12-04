@@ -105,7 +105,7 @@ impl CollectionJobTestCase {
     ) -> http::Response<Body> {
         let mut builder = Request::builder().method("GET").uri(
             self.task
-                .collection_job_uri(collection_job_id)
+                .collection_job_uri(*collection_job_id)
                 .unwrap()
                 .path(),
         );
@@ -143,7 +143,7 @@ impl CollectionJobTestCase {
                     .method("DELETE")
                     .uri(
                         self.task
-                            .collection_job_uri(collection_job_id)
+                            .collection_job_uri(*collection_job_id)
                             .unwrap()
                             .path(),
                     )

@@ -87,7 +87,7 @@ impl AggregateShareTestCase {
     ) -> http::Response<Body> {
         let req = Request::get(
             self.task
-                .aggregate_share_uri(aggregate_share_id)
+                .aggregate_share_uri(*aggregate_share_id)
                 .unwrap()
                 .path(),
         )
@@ -103,7 +103,7 @@ impl AggregateShareTestCase {
     ) -> http::Response<Body> {
         let req = Request::delete(
             self.task
-                .aggregate_share_uri(aggregate_share_id)
+                .aggregate_share_uri(*aggregate_share_id)
                 .unwrap()
                 .path(),
         )

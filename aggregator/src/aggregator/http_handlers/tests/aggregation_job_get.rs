@@ -575,7 +575,7 @@ async fn get_aggregation_job(
     step: Option<AggregationJobStep>,
     router: &Router,
 ) -> http::Response<Body> {
-    let uri = task.aggregation_job_uri(aggregation_job_id, step).unwrap();
+    let uri = task.aggregation_job_uri(*aggregation_job_id, step).unwrap();
     let uri = match uri.query() {
         Some(query) => format!("{}?{}", uri.path(), query),
         None => uri.path().to_string(),

@@ -697,7 +697,7 @@ pub mod test_util {
         let request = Request::builder()
             .method("PUT")
             .uri(
-                task.aggregation_job_uri(aggregation_job_id, None)
+                task.aggregation_job_uri(*aggregation_job_id, None)
                     .unwrap()
                     .path(),
             )
@@ -925,7 +925,7 @@ mod tests {
             .uri(
                 test_case
                     .task
-                    .aggregation_job_uri(&test_case.aggregation_job_id, None)
+                    .aggregation_job_uri(test_case.aggregation_job_id, None)
                     .unwrap()
                     .path(),
             )
@@ -971,7 +971,7 @@ mod tests {
                     .uri(
                         test_case
                             .task
-                            .aggregation_job_uri(&test_case.aggregation_job_id, None)
+                            .aggregation_job_uri(test_case.aggregation_job_id, None)
                             .unwrap()
                             .path(),
                     )

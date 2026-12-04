@@ -229,7 +229,7 @@ pub mod test_util {
         let req = Request::builder()
             .method("POST")
             .uri(
-                task.aggregation_job_uri(aggregation_job_id, None)
+                task.aggregation_job_uri(*aggregation_job_id, None)
                     .unwrap()
                     .path(),
             )
@@ -630,7 +630,7 @@ mod tests {
         let aggregation_job_id: AggregationJobId = random();
 
         let req = Request::delete(
-            task.aggregation_job_uri(&aggregation_job_id, None)
+            task.aggregation_job_uri(aggregation_job_id, None)
                 .unwrap()
                 .path(),
         )
@@ -881,7 +881,7 @@ mod tests {
             let req = Request::delete(
                 test_case
                     .task
-                    .aggregation_job_uri(&test_case.aggregation_job_id, None)
+                    .aggregation_job_uri(test_case.aggregation_job_id, None)
                     .unwrap()
                     .path(),
             )
