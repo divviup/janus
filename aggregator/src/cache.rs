@@ -10,7 +10,10 @@ use std::{
 
 use educe::Educe;
 use janus_aggregator_core::{
-    datastore::{Datastore, models::HpkeKeypair},
+    datastore::{
+        Datastore,
+        models::{HpkeKeyState, HpkeKeypair},
+    },
     taskprov::PeerAggregator,
 };
 use janus_core::hpke::{self, HpkeCiphersuite};
@@ -126,8 +129,8 @@ impl HpkeKeypairCache {
     }
 
     async fn get_hpke_keypairs(datastore: &Datastore) -> Result<Vec<HpkeKeypair>, Error> {
-        // We need to ensure that there's at least one active keypair in the database before
-        // proceeding.
+        // We need to ensure that there's at least one active or pinned keypair in the database
+        // before proceeding.
         for _ in 0..Self::WAIT_MAX_RETRIES {
             let keypairs = datastore
                 .run_tx("refresh_hpke_keypairs_cache", |tx| {
@@ -135,17 +138,19 @@ impl HpkeKeypairCache {
                 })
                 .await?;
 
-            if keypairs.iter().any(|keypair| keypair.is_active()) {
+            if keypairs.iter().any(|keypair| {
+                matches!(keypair.state(), HpkeKeyState::Active | HpkeKeyState::Pinned)
+            }) {
                 return Ok(keypairs);
             }
 
             // We sleep and retry to ensure that a separate concurrently running key rotator has
             // the chance to do its work, before failing the process.
-            debug!("no active HPKE keys present in database, retrying");
+            debug!("no active or pinned HPKE keys present in database, retrying");
             sleep(Self::WAIT_RETRY_INTERVAL).await;
         }
         Err(Error::Internal(
-            "no active HPKE keys present in database".into(),
+            "no active or pinned HPKE keys present in database".into(),
         ))
     }
 
@@ -170,11 +175,14 @@ impl HpkeKeypairCache {
             )
         });
 
-        // Filter active keypairs and collect their public parts. This is advertised to clients.
+        // Filter active and pinned keypairs and collect their public parts. This is advertised to
+        // clients.
         let configs = Arc::new(
             hpke_keypairs
                 .iter()
-                .filter(|keypair| keypair.is_active())
+                .filter(|keypair| {
+                    matches!(keypair.state(), HpkeKeyState::Active | HpkeKeyState::Pinned)
+                })
                 .map(|keypair| keypair.hpke_keypair().config().clone())
                 .collect::<Vec<HpkeConfig>>(),
         );

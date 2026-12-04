@@ -455,7 +455,7 @@ async fn hpke_config_list_order() {
             ),
             HpkePrivateKey::new(p384_keypair.private_key),
         ),
-        HpkeKeyState::Active,
+        HpkeKeyState::Pinned,
         DateTime::<Utc>::from_timestamp(1_600_000_300, 0).unwrap(),
     );
     let hpke_keypair_232 = DatastoreHpkeKeypair::new(
@@ -559,6 +559,45 @@ async fn hpke_config_list_order() {
     let response_body = take_response_body(&mut response).await;
     let hpke_config_list = HpkeConfigList::get_decoded(&response_body).unwrap();
     assert_eq!(hpke_config_list.hpke_configs(), expected_order);
+}
+
+/// Check that a pinned keypair is advertised.
+#[tokio::test]
+async fn hpke_config_pinned_keypair() {
+    let HttpHandlerTest {
+        ephemeral_datastore: _ephemeral_datastore,
+        datastore,
+        aggregator,
+        router,
+        hpke_keypair,
+        ..
+    } = HttpHandlerTest::new().await;
+
+    let id = *hpke_keypair.config().id();
+    datastore
+        .run_unnamed_tx(|tx| {
+            Box::pin(async move { tx.set_hpke_keypair_state(&id, &HpkeKeyState::Pinned).await })
+        })
+        .await
+        .unwrap();
+    aggregator.refresh_caches().await.unwrap();
+    let mut response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/hpke_config")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let hpke_config_list = verify_and_decode_hpke_config_list(&mut response).await;
+    assert_eq!(
+        hpke_config_list.hpke_configs(),
+        &[hpke_keypair.config().clone()]
+    );
 }
 
 async fn verify_and_decode_hpke_config_list(

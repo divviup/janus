@@ -237,8 +237,8 @@ impl<'a> HpkeKeyRotator<'a> {
     /// Key bootstrap policy:
     ///   - If this is the very first run of Janus, insert keypairs in [`HpkeKeyState::Active`] for
     ///     each configured ciphersuite. Detect first run by whether the `hpke_keys` table is empty.
-    ///   - For each configured ciphersuite, if there is no pending or active key, insert a key in
-    ///     [`HpkeKeyState::Pending`].
+    ///   - For each configured ciphersuite, if there is no pending, active, or pinned key, insert a
+    ///     key in [`HpkeKeyState::Pending`].
     ///
     /// Rotation policy:
     ///   - If the key has been in [`HpkeKeyState::Expired`] for at least
@@ -267,7 +267,10 @@ impl<'a> HpkeKeyRotator<'a> {
                 ));
             } else if !self.keypairs.values().any(|keypair| {
                 &keypair.ciphersuite() == ciphersuite
-                    && (keypair.is_active() || keypair.is_pending())
+                    && (matches!(
+                        keypair.state(),
+                        HpkeKeyState::Active | HpkeKeyState::Pending | HpkeKeyState::Pinned
+                    ))
             }) {
                 ops.push(HpkeOp::Create(
                     *ciphersuite,
@@ -350,6 +353,8 @@ impl<'a> HpkeKeyRotator<'a> {
                         .iter()
                         .map(|keypair| HpkeOp::Delete(*keypair.id(), "unknown ciphersuite")),
                 );
+                // If a pinned keypair has a ciphersuite that is not in the configuration, leave it
+                // as-is.
             }
 
             let expired_duration = self.config.expired_duration()?;
@@ -448,17 +453,17 @@ impl<'a> HpkeKeyRotator<'a> {
             ),
         )?;
 
-        // Defensive assertion: Check our transaction snapshot for at least one active keypair in
-        // the table. If one is absent, committing the transaction would leave Janus unstartable, so
-        // we should rollback.
+        // Defensive assertion: Check our transaction snapshot for at least one active or pinned
+        // keypair in the table. If one is absent, committing the transaction would leave Janus
+        // unstartable, so we should rollback.
         let keypairs = tx.get_hpke_keypairs().await?;
         debug!(?keypairs, "table state after running key rotator");
         if !keypairs
             .iter()
-            .any(|keypair| keypair.state() == &HpkeKeyState::Active)
+            .any(|keypair| matches!(keypair.state(), HpkeKeyState::Active | HpkeKeyState::Pinned))
         {
             Err(DatastoreError::User(
-                anyhow!("unexpected state: no keypairs are active").into(),
+                anyhow!("unexpected state: no keypairs are active or pinned").into(),
             ))
         } else {
             Ok(())
@@ -682,6 +687,107 @@ mod tests {
         }
     }
 
+    /// Check that a keypair in the pinned state is not affected by the key rotator.
+    #[tokio::test]
+    async fn pinned_keypair() {
+        install_test_trace_subscriber();
+        let clock = MockClock::default();
+        let ephemeral_datastore = ephemeral_datastore().await;
+        let ds = Arc::new(ephemeral_datastore.datastore(clock.clone()).await);
+
+        let ciphersuite = HpkeCiphersuite::new(
+            HpkeKemId::P256HkdfSha256,
+            HpkeKdfId::HkdfSha256,
+            HpkeAeadId::Aes128Gcm,
+        );
+        let config = HpkeKeyRotatorConfig {
+            pending_duration: 60,
+            active_duration: 300,
+            expired_duration: 120,
+            ciphersuites: HashSet::from([ciphersuite]),
+        };
+        let key_rotator = KeyRotator::new(ds.clone(), config.clone());
+
+        let pinned_keypair_id = 7.into();
+        let pinned_keypair = hpke::HpkeKeypair::generate(
+            pinned_keypair_id,
+            ciphersuite.kem_id(),
+            ciphersuite.kdf_id(),
+            ciphersuite.aead_id(),
+        )
+        .unwrap();
+        ds.run_unnamed_tx(|tx| {
+            let pinned_keypair = pinned_keypair.clone();
+            Box::pin(async move {
+                tx.put_hpke_keypair(&pinned_keypair).await.unwrap();
+                tx.set_hpke_keypair_state(&pinned_keypair_id, &HpkeKeyState::Pinned)
+                    .await
+            })
+        })
+        .await
+        .unwrap();
+
+        key_rotator.run().await.unwrap();
+        let keypairs = get_hpke_keypairs(&ds).await;
+        assert_eq!(keypairs.len(), 1);
+        assert!(keypairs[0].state() == &HpkeKeyState::Pinned);
+
+        // Run the key rotator for multiple key lifetimes.
+        for _ in 0..4 {
+            for duration_result in [
+                config.active_duration(),
+                config.pending_duration(),
+                config.expired_duration(),
+            ] {
+                let duration = duration_result
+                    .unwrap()
+                    .add(&TimeDelta::seconds(1))
+                    .unwrap();
+                clock.advance(duration);
+                key_rotator.run().await.unwrap();
+                let keypairs = get_hpke_keypairs(&ds).await;
+                assert!(keypairs.iter().any(|k| k.state() == &HpkeKeyState::Pinned));
+            }
+        }
+
+        // Change the configured ciphersuites, confirm the pinned key is left alone.
+        let new_config = HpkeKeyRotatorConfig {
+            ciphersuites: HashSet::from([HpkeCiphersuite::new(
+                HpkeKemId::X25519HkdfSha256,
+                HpkeKdfId::HkdfSha256,
+                HpkeAeadId::Aes128Gcm,
+            )]),
+            ..config
+        };
+        let key_rotator = KeyRotator::new(ds.clone(), new_config);
+        key_rotator.run().await.unwrap();
+        let keypairs = get_hpke_keypairs(&ds).await;
+        let keypair = keypairs
+            .into_iter()
+            .find(|k| k.state() == &HpkeKeyState::Pinned)
+            .unwrap();
+        assert_eq!(keypair.id(), &pinned_keypair_id);
+        assert_eq!(keypair.hpke_keypair(), &pinned_keypair);
+
+        // Run some more
+        for _ in 0..4 {
+            for duration_result in [
+                config.active_duration(),
+                config.pending_duration(),
+                config.expired_duration(),
+            ] {
+                let duration = duration_result
+                    .unwrap()
+                    .add(&TimeDelta::seconds(1))
+                    .unwrap();
+                clock.advance(duration);
+                key_rotator.run().await.unwrap();
+                let keypairs = get_hpke_keypairs(&ds).await;
+                assert!(keypairs.iter().any(|k| k.state() == &HpkeKeyState::Pinned));
+            }
+        }
+    }
+
     #[derive(Debug, Clone)]
     struct InitialHpkeKeysState {
         /// Where the clock should start.
@@ -713,6 +819,7 @@ mod tests {
                                 HpkeKeyState::Pending,
                                 HpkeKeyState::Active,
                                 HpkeKeyState::Expired,
+                                HpkeKeyState::Pinned,
                             ])
                             .unwrap(),
                             DateTime::from_timestamp(
