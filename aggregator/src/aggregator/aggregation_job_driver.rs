@@ -186,7 +186,7 @@ where
         &self,
         datastore: Arc<Datastore>,
         hpke_keypairs: Arc<HpkeKeypairCache>,
-        lease: Arc<Lease<AcquiredAggregationJob>>,
+        lease: Lease<AcquiredAggregationJob>,
     ) -> Result<(), Error> {
         match lease.leased().batch_mode() {
             task::BatchMode::TimeInterval => {
@@ -198,7 +198,7 @@ where
                     >(
                         datastore,
                         hpke_keypairs,
-                        Arc::new(vdaf),
+                        vdaf,
                         lease
                     ).await
                 })
@@ -212,7 +212,7 @@ where
                     >(
                         datastore,
                         hpke_keypairs,
-                        Arc::new(vdaf),
+                        vdaf,
                         lease
                     ).await
                 })
@@ -228,13 +228,13 @@ where
         &self,
         datastore: Arc<Datastore>,
         hpke_keypairs: Arc<HpkeKeypairCache>,
-        vdaf: Arc<A>,
-        lease: Arc<Lease<AcquiredAggregationJob>>,
+        vdaf: A,
+        lease: Lease<AcquiredAggregationJob>,
     ) -> Result<(), Error> {
         // Read all information about the aggregation job.
         let (task, aggregation_job, report_aggregations) = datastore
             .run_tx("step_aggregation_job_generic", |tx| {
-                let (lease, vdaf) = (Arc::clone(&lease), Arc::clone(&vdaf));
+                let (lease, vdaf) = (lease.clone(), vdaf.clone());
                 Box::pin(async move {
                     let task_future = tx.get_aggregator_task(lease.leased().task_id());
                     let aggregation_job_future = tx.get_aggregation_job::<SEED_SIZE, B, A>(
@@ -262,7 +262,7 @@ where
 
                     let report_aggregations = tx
                         .get_report_aggregations_for_aggregation_job(
-                            vdaf.as_ref(),
+                            &vdaf,
                             &Role::Leader,
                             lease.leased().task_id(),
                             lease.leased().aggregation_job_id(),
@@ -313,8 +313,8 @@ where
     >(
         &self,
         datastore: Arc<Datastore>,
-        vdaf: Arc<A>,
-        lease: Arc<Lease<AcquiredAggregationJob>>,
+        vdaf: A,
+        lease: Lease<AcquiredAggregationJob>,
         task: AggregatorTask,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
@@ -413,8 +413,8 @@ where
     >(
         &self,
         datastore: Arc<Datastore>,
-        vdaf: Arc<A>,
-        lease: Arc<Lease<AcquiredAggregationJob>>,
+        vdaf: A,
+        lease: Lease<AcquiredAggregationJob>,
         task: AggregatorTask,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
@@ -439,16 +439,15 @@ where
         // on receiving an error.
         let (ra_sender, mut ra_receiver) = mpsc::unbounded_channel();
         let (pi_and_sa_sender, mut pi_and_sa_receiver) = mpsc::unbounded_channel();
-        let aggregation_job = Arc::new(aggregation_job);
         let verify_key = task
             .vdaf_verify_key()
             .context("VDAF verification key has wrong length")
             .map_err(|e| Error::Internal(e.into()))?;
         let producer_task = tokio::task::spawn_blocking({
             let parent_span = Span::current();
-            let vdaf = Arc::clone(&vdaf);
+            let vdaf = vdaf.clone();
             let task_id = *task.id();
-            let aggregation_job = Arc::clone(&aggregation_job);
+            let aggregation_job = aggregation_job.clone();
             let aggregate_step_failure_counter = self.aggregate_step_failure_counter.clone();
 
             move || {
@@ -699,8 +698,6 @@ where
             )
         };
 
-        let aggregation_job: AggregationJob<SEED_SIZE, B, A> =
-            Arc::unwrap_or_clone(aggregation_job);
         self.step_aggregation_job_leader_process_response(
             datastore,
             vdaf,
@@ -722,8 +719,8 @@ where
     >(
         &self,
         datastore: Arc<Datastore>,
-        vdaf: Arc<A>,
-        lease: Arc<Lease<AcquiredAggregationJob>>,
+        vdaf: A,
+        lease: Lease<AcquiredAggregationJob>,
         task: AggregatorTask,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
@@ -751,7 +748,7 @@ where
         let (pc_and_sa_sender, mut pc_and_sa_receiver) = mpsc::unbounded_channel();
         let producer_task = tokio::task::spawn_blocking({
             let parent_span = Span::current();
-            let vdaf = Arc::clone(&vdaf);
+            let vdaf = vdaf.clone();
             let task_id = *task.id();
             let aggregate_step_failure_counter = self.aggregate_step_failure_counter.clone();
 
@@ -779,7 +776,7 @@ where
 
                         let (message, either) =
                             match trace_span!("VDAF verification (leader continuation evaluation)")
-                                .in_scope(|| continuation.evaluate(&ctx, vdaf.as_ref()))
+                                .in_scope(|| continuation.evaluate(&ctx, &vdaf))
                             {
                                 // If we are continuing, then the state can only be Continued or
                                 // FinishedWithOutbound. Anything else is illegal.
@@ -856,7 +853,7 @@ where
         });
         assert_eq!(
             report_aggregations_to_write.len() + verify_continues.len(),
-            report_aggregation_count
+            report_aggregation_count,
         );
         assert_eq!(verify_continues.len(), stepped_aggregations.len());
 
@@ -916,8 +913,8 @@ where
     >(
         &self,
         datastore: Arc<Datastore>,
-        vdaf: Arc<A>,
-        lease: Arc<Lease<AcquiredAggregationJob>>,
+        vdaf: A,
+        lease: Lease<AcquiredAggregationJob>,
         task: AggregatorTask,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
@@ -1014,8 +1011,8 @@ where
     >(
         &self,
         datastore: Arc<Datastore>,
-        vdaf: Arc<A>,
-        lease: Arc<Lease<AcquiredAggregationJob>>,
+        vdaf: A,
+        lease: Lease<AcquiredAggregationJob>,
         task: AggregatorTask,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         stepped_aggregations: Vec<SteppedAggregation<SEED_SIZE, A>>,
@@ -1061,8 +1058,8 @@ where
     >(
         &self,
         datastore: Arc<Datastore>,
-        vdaf: Arc<A>,
-        lease: Arc<Lease<AcquiredAggregationJob>>,
+        vdaf: A,
+        lease: Lease<AcquiredAggregationJob>,
         task: AggregatorTask,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         stepped_aggregations: Vec<SteppedAggregation<SEED_SIZE, A>>,
@@ -1135,13 +1132,13 @@ where
             .unwrap_or(self.default_async_poll_interval);
         datastore
             .run_tx("process_response_from_helper_processing", |tx| {
-                let vdaf = Arc::clone(&vdaf);
                 let aggregation_job_writer = Arc::clone(&aggregation_job_writer);
-                let lease = Arc::clone(&lease);
+                let vdaf = vdaf.clone();
+                let lease = lease.clone();
 
                 Box::pin(async move {
                     try_join!(
-                        aggregation_job_writer.write(tx, Arc::clone(&vdaf)),
+                        aggregation_job_writer.write(tx, Arc::new(vdaf)),
                         tx.release_aggregation_job(&lease, Some(&retry_after)),
                     )?;
                     Ok(())
@@ -1166,8 +1163,8 @@ where
     >(
         &self,
         datastore: Arc<Datastore>,
-        vdaf: Arc<A>,
-        lease: Arc<Lease<AcquiredAggregationJob>>,
+        vdaf: A,
+        lease: Lease<AcquiredAggregationJob>,
         task: AggregatorTask,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         stepped_aggregations: Vec<SteppedAggregation<SEED_SIZE, A>>,
@@ -1200,12 +1197,11 @@ where
         // returned from the function passed to `try_for_each`; `try_for_each` will terminate early
         // on receiving an error.
         let (ra_sender, mut ra_receiver) = mpsc::unbounded_channel();
-        let aggregation_job = Arc::new(aggregation_job);
         let producer_task = tokio::task::spawn_blocking({
             let parent_span = Span::current();
-            let vdaf = Arc::clone(&vdaf);
+            let vdaf = vdaf.clone();
             let task_id = *task.id();
-            let aggregation_job = Arc::clone(&aggregation_job);
+            let aggregation_job = aggregation_job.clone();
             let aggregate_step_failure_counter = self.aggregate_step_failure_counter.clone();
             let task_aggregation_counters = task_aggregation_counters.clone();
 
@@ -1384,7 +1380,6 @@ where
         );
 
         // Write everything back to storage.
-        let aggregation_job = Arc::unwrap_or_clone(aggregation_job);
         let task_id = *task.id();
         let mut aggregation_job_writer =
             AggregationJobWriter::<SEED_SIZE, _, _, UpdateWrite, _>::new(
@@ -1408,13 +1403,13 @@ where
 
         datastore
             .run_tx("process_response_from_helper_finished", |tx| {
-                let vdaf = Arc::clone(&vdaf);
                 let aggregation_job_writer = Arc::clone(&aggregation_job_writer);
-                let lease = Arc::clone(&lease);
+                let vdaf = vdaf.clone();
+                let lease = lease.clone();
 
                 Box::pin(async move {
                     try_join!(
-                        aggregation_job_writer.write(tx, Arc::clone(&vdaf)),
+                        aggregation_job_writer.write(tx, Arc::new(vdaf)),
                         tx.release_aggregation_job(&lease, None),
                     )?;
                     Ok(())
@@ -1440,8 +1435,8 @@ where
         &self,
         datastore: Arc<Datastore>,
         hpke_keypairs: Arc<HpkeKeypairCache>,
-        vdaf: Arc<A>,
-        lease: Arc<Lease<AcquiredAggregationJob>>,
+        vdaf: A,
+        lease: Lease<AcquiredAggregationJob>,
         task: AggregatorTask,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
@@ -1515,8 +1510,8 @@ where
         &self,
         datastore: Arc<Datastore>,
         hpke_keypairs: Arc<HpkeKeypairCache>,
-        vdaf: Arc<A>,
-        lease: Arc<Lease<AcquiredAggregationJob>>,
+        vdaf: A,
+        lease: Lease<AcquiredAggregationJob>,
         task: AggregatorTask,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
@@ -1535,22 +1530,20 @@ where
         let task_aggregation_counters = TaskAggregationCounter::default();
 
         // Compute the next aggregation step.
-        let task = Arc::new(task);
-        let aggregation_job =
-            Arc::new(aggregation_job.with_state(AggregationJobState::AwaitingRequest));
+        let aggregation_job = aggregation_job.with_state(AggregationJobState::AwaitingRequest);
         let report_aggregations = Arc::new(
             compute_helper_aggregate_init(
                 datastore.clock(),
                 hpke_keypairs,
-                Arc::clone(&vdaf),
+                &vdaf,
                 AggregateInitMetrics::new(
                     self.aggregate_step_failure_counter.clone(),
                     self.early_report_clock_skew_histogram.clone(),
                     self.past_report_clock_skew_histogram.clone(),
                     self.keypair_use_counter.clone(),
                 ),
-                Arc::clone(&task),
-                Arc::clone(&aggregation_job),
+                &task,
+                aggregation_job.aggregation_parameter(),
                 report_aggregations,
             )
             .await?,
@@ -1567,12 +1560,12 @@ where
 
         datastore
             .run_tx("aggregate_init_driver_write", |tx| {
-                let vdaf = Arc::clone(&vdaf);
-                let lease = Arc::clone(&lease);
-                let task = Arc::clone(&task);
+                let vdaf = vdaf.clone();
+                let lease = lease.clone();
+                let task = task.clone();
                 let metrics = metrics.clone();
                 let task_aggregation_counters = task_aggregation_counters.clone();
-                let aggregation_job = Arc::clone(&aggregation_job);
+                let aggregation_job = aggregation_job.clone();
                 let report_aggregations = Arc::clone(&report_aggregations);
                 let batch_aggregation_shard_count = self.batch_aggregation_shard_count;
 
@@ -1583,15 +1576,14 @@ where
 
                     let mut aggregation_job_writer =
                         AggregationJobWriter::<SEED_SIZE, _, _, UpdateWrite, _>::new(
-                            task,
+                            Arc::new(task),
                             batch_aggregation_shard_count,
                             Some(metrics),
                             task_aggregation_counters,
                         );
-                    aggregation_job_writer
-                        .put(aggregation_job.as_ref().clone(), report_aggregations)?;
+                    aggregation_job_writer.put(aggregation_job, report_aggregations)?;
                     try_join!(
-                        aggregation_job_writer.write(tx, vdaf),
+                        aggregation_job_writer.write(tx, Arc::new(vdaf)),
                         tx.release_aggregation_job(&lease, None),
                     )?;
                     Ok(())
@@ -1616,8 +1608,8 @@ where
     >(
         &self,
         datastore: Arc<Datastore>,
-        vdaf: Arc<A>,
-        lease: Arc<Lease<AcquiredAggregationJob>>,
+        vdaf: A,
+        lease: Lease<AcquiredAggregationJob>,
         task: AggregatorTask,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
@@ -1636,22 +1628,18 @@ where
         let task_aggregation_counters = TaskAggregationCounter::default();
 
         // Compute the next aggregation step.
-        let task = Arc::new(task);
-        let aggregation_job =
-            Arc::new(aggregation_job.with_state(AggregationJobState::AwaitingRequest));
-        let report_aggregations = Arc::new(
-            compute_helper_aggregate_continue(
-                Arc::clone(&vdaf),
-                AggregateContinueMetrics::new(
-                    self.aggregate_step_failure_counter.clone(),
-                    &task_aggregation_counters,
-                ),
-                Arc::clone(&task),
-                Arc::clone(&aggregation_job),
-                report_aggregations,
-            )
-            .await,
-        );
+        let aggregation_job = aggregation_job.with_state(AggregationJobState::AwaitingRequest);
+        let report_aggregations = compute_helper_aggregate_continue(
+            &vdaf,
+            AggregateContinueMetrics::new(
+                self.aggregate_step_failure_counter.clone(),
+                &task_aggregation_counters,
+            ),
+            *task.id(),
+            aggregation_job.aggregation_parameter(),
+            report_aggregations,
+        )
+        .await;
 
         // Write results back to datastore.
         let metrics = AggregationJobWriterMetrics {
@@ -1664,12 +1652,12 @@ where
 
         datastore
             .run_tx("aggregate_continue_driver_write", |tx| {
-                let vdaf = Arc::clone(&vdaf);
-                let lease = Arc::clone(&lease);
-                let task = Arc::clone(&task);
+                let vdaf = vdaf.clone();
+                let lease = lease.clone();
+                let task = task.clone();
                 let metrics = metrics.clone();
-                let aggregation_job = Arc::clone(&aggregation_job);
-                let report_aggregations = Arc::clone(&report_aggregations);
+                let aggregation_job = aggregation_job.clone();
+                let report_aggregations = report_aggregations.clone();
                 let task_aggregation_counters = task_aggregation_counters.clone();
                 let batch_aggregation_shard_count = self.batch_aggregation_shard_count;
 
@@ -1678,16 +1666,15 @@ where
                         report_aggregations.iter().map(Cow::Borrowed).collect();
                     let mut aggregation_job_writer =
                         AggregationJobWriter::<SEED_SIZE, _, _, UpdateWrite, _>::new(
-                            task,
+                            Arc::new(task),
                             batch_aggregation_shard_count,
                             Some(metrics),
                             task_aggregation_counters,
                         );
-                    aggregation_job_writer
-                        .put(aggregation_job.as_ref().clone(), report_aggregations)?;
+                    aggregation_job_writer.put(aggregation_job, report_aggregations)?;
 
                     try_join!(
-                        aggregation_job_writer.write(tx, vdaf),
+                        aggregation_job_writer.write(tx, Arc::new(vdaf)),
                         tx.release_aggregation_job(&lease, None),
                     )?;
                     Ok(())
@@ -1708,8 +1695,9 @@ where
     async fn abandon_aggregation_job(
         &self,
         datastore: Arc<Datastore>,
-        lease: Arc<Lease<AcquiredAggregationJob>>,
+        lease: Lease<AcquiredAggregationJob>,
     ) -> Result<(), Error> {
+        self.job_cancel_counter.add(1, &[]);
         match lease.leased().batch_mode() {
             task::BatchMode::TimeInterval => {
                 vdaf_dispatch!(lease.leased().vdaf(), (vdaf, VdafType, VERIFY_KEY_LENGTH) => {
@@ -1742,14 +1730,12 @@ where
         &self,
         vdaf: A,
         datastore: Arc<Datastore>,
-        lease: Arc<Lease<AcquiredAggregationJob>>,
+        lease: Lease<AcquiredAggregationJob>,
     ) -> Result<(), Error> {
-        let vdaf = Arc::new(vdaf);
         let batch_aggregation_shard_count = self.batch_aggregation_shard_count;
         let (aggregation_job_uri, aggregator_auth_token) = datastore
             .run_tx("cancel_aggregation_job_generic", |tx| {
-                let vdaf = Arc::clone(&vdaf);
-                let lease = Arc::clone(&lease);
+                let (vdaf, lease) = (vdaf.clone(), lease.clone());
 
                 Box::pin(async move {
                     // On abandoning an aggregation job, we update the aggregation job's state field
@@ -1783,7 +1769,7 @@ where
 
                     let report_aggregations = tx
                         .get_report_aggregations_for_aggregation_job(
-                            vdaf.as_ref(),
+                            &vdaf,
                             &Role::Leader,
                             lease.leased().task_id(),
                             lease.leased().aggregation_job_id(),
@@ -1807,7 +1793,7 @@ where
                     aggregation_job_writer.put(aggregation_job, report_aggregations)?;
 
                     try_join!(
-                        aggregation_job_writer.write(tx, vdaf),
+                        aggregation_job_writer.write(tx, Arc::new(vdaf)),
                         tx.release_aggregation_job(&lease, None),
                     )?;
 
@@ -1880,7 +1866,7 @@ where
             let this = Arc::clone(&self);
             let datastore = Arc::clone(&datastore);
             let hpke_keypairs = Arc::clone(&hpke_keypairs);
-            let lease = Arc::new(lease);
+            let lease = lease.clone();
 
             Box::pin(async move {
                 let attempts = lease.lease_attempts();
@@ -1890,7 +1876,6 @@ where
                         max_attempts = %maximum_attempts_before_failure,
                         "Abandoning job due to too many failed attempts"
                     );
-                    this.job_cancel_counter.add(1, &[]);
                     return this.abandon_aggregation_job(datastore, lease).await;
                 }
 
@@ -1925,7 +1910,7 @@ where
                     .step_aggregation_job(
                         Arc::clone(&datastore),
                         Arc::clone(&hpke_keypairs),
-                        Arc::clone(&lease),
+                        lease.clone(),
                     )
                     .await
                 {
@@ -1948,7 +1933,6 @@ where
                                 ?error,
                                 "Abandoning job due to fatal error"
                             );
-                            this.job_cancel_counter.add(1, &[]);
                             if let Err(error) = this.abandon_aggregation_job(datastore, lease).await
                             {
                                 error!(error = ?error, "Failed to abandon job");
