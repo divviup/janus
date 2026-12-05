@@ -751,7 +751,7 @@ async fn leader_sync_time_interval_aggregation_job_init_single_step() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -1126,7 +1126,7 @@ async fn leader_sync_time_interval_aggregation_job_init_two_steps() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -1517,7 +1517,7 @@ async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collec
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -1832,7 +1832,7 @@ async fn leader_sync_leader_selected_aggregation_job_init_single_step() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease.clone()),
+            lease.clone(),
         )
         .await
         .unwrap_err();
@@ -1847,7 +1847,7 @@ async fn leader_sync_leader_selected_aggregation_job_init_single_step() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -2128,7 +2128,7 @@ async fn leader_sync_leader_selected_aggregation_job_init_two_steps() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -2431,7 +2431,7 @@ async fn leader_sync_time_interval_aggregation_job_continue() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease.clone()),
+            lease.clone(),
         )
         .await
         .unwrap_err();
@@ -2449,7 +2449,7 @@ async fn leader_sync_time_interval_aggregation_job_continue() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -2755,7 +2755,7 @@ async fn leader_sync_leader_selected_aggregation_job_continue() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -3008,7 +3008,7 @@ async fn leader_async_aggregation_job_init_to_pending() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -3258,7 +3258,7 @@ async fn leader_async_aggregation_job_init_to_pending_two_step() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -3510,7 +3510,7 @@ async fn leader_async_aggregation_job_continue_to_pending() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -3750,7 +3750,7 @@ async fn leader_async_aggregation_job_init_poll_to_pending() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -3987,7 +3987,7 @@ async fn leader_async_aggregation_job_init_poll_to_pending_two_step() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -4238,7 +4238,7 @@ async fn leader_async_aggregation_job_init_poll_to_finished() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -4492,7 +4492,7 @@ async fn leader_async_aggregation_job_init_poll_to_continue() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -4739,7 +4739,7 @@ async fn leader_async_aggregation_job_continue_poll_to_pending() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -4993,7 +4993,7 @@ async fn leader_async_aggregation_job_continue_poll_to_finished() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -5223,7 +5223,7 @@ async fn helper_async_init_processing_to_finished() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -5459,7 +5459,7 @@ async fn helper_async_init_processing_to_continue() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -5693,7 +5693,7 @@ async fn helper_async_continue_processing_to_finished() {
         .step_aggregation_job(
             ds.clone(),
             aggregation_job_driver.make_keypair_cache(&ds).await,
-            Arc::new(lease),
+            lease,
         )
         .await
         .unwrap();
@@ -5954,7 +5954,7 @@ async fn cancel_aggregation_job() {
         DEFAULT_ASYNC_POLL_INTERVAL,
     );
     aggregation_job_driver
-        .abandon_aggregation_job(Arc::clone(&test_case.datastore), Arc::new(test_case.lease))
+        .abandon_aggregation_job(Arc::clone(&test_case.datastore), test_case.lease)
         .await
         .unwrap();
 
@@ -6073,7 +6073,7 @@ async fn cancel_aggregation_job_helper_aggregation_job_deletion_fails() {
         DEFAULT_ASYNC_POLL_INTERVAL,
     );
     aggregation_job_driver
-        .abandon_aggregation_job(Arc::clone(&test_case.datastore), Arc::new(test_case.lease))
+        .abandon_aggregation_job(Arc::clone(&test_case.datastore), test_case.lease)
         .await
         .unwrap();
 

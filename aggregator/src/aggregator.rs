@@ -2448,10 +2448,10 @@ impl VdafOps {
         let report_aggregations = compute_helper_aggregate_init(
             datastore.clock(),
             hpke_keypairs,
-            Arc::clone(&vdaf),
+            vdaf.as_ref(),
             metrics.clone().into(),
-            Arc::clone(&task),
-            Arc::clone(&aggregation_job),
+            task.as_ref(),
+            aggregation_job.aggregation_parameter(),
             Arc::unwrap_or_clone(report_aggregations),
         )
         .await?;
@@ -2906,13 +2906,13 @@ impl VdafOps {
         let aggregation_job = Arc::new(aggregation_job);
         report_aggregations_to_write.extend(
             compute_helper_aggregate_continue(
-                Arc::clone(&vdaf),
+                vdaf.as_ref(),
                 AggregateContinueMetrics::new(
                     metrics.aggregate_step_failure_counter.clone(),
                     &task_aggregation_counters,
                 ),
-                Arc::clone(&task),
-                Arc::clone(&aggregation_job),
+                *task.id(),
+                aggregation_job.aggregation_parameter(),
                 report_aggregations,
             )
             .await,
