@@ -266,15 +266,15 @@ impl Datastore {
     ///
     /// This method requires a transaction name for use in database metrics.
     #[tracing::instrument(level = "trace", skip(self, f))]
-    pub async fn run_tx<F, T>(&self, name: &'static str, f: F) -> Result<T, Error>
+    pub async fn run_tx<F, T>(&self, name: &'static str, mut f: F) -> Result<T, Error>
     where
         for<'a> F:
-            Fn(&'a Transaction) -> Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>,
+            FnMut(&'a Transaction) -> Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>,
     {
         let before = Instant::now();
         let mut retry_count = 0;
         loop {
-            let (mut rslt, retry) = self.run_tx_once(name, &f).await;
+            let (mut rslt, retry) = self.run_tx_once(name, &mut f).await;
             let retries_exceeded = retry_count + 1 > self.max_transaction_retries;
             let status = match (rslt.as_ref(), retry) {
                 (_, true) => {
@@ -319,10 +319,10 @@ impl Datastore {
     }
 
     #[tracing::instrument(level = "trace", skip(self, f))]
-    async fn run_tx_once<F, T>(&self, name: &'static str, f: &F) -> (Result<T, Error>, bool)
+    async fn run_tx_once<F, T>(&self, name: &'static str, f: &mut F) -> (Result<T, Error>, bool)
     where
         for<'a> F:
-            Fn(&'a Transaction) -> Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>,
+            FnMut(&'a Transaction) -> Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>,
     {
         // Acquire connection from the connection pooler.
         let before = Instant::now();
@@ -417,7 +417,7 @@ impl Datastore {
         F: 's,
         T: 's,
         for<'a> F:
-            Fn(&'a Transaction) -> Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>,
+            FnMut(&'a Transaction) -> Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>,
     {
         self.run_tx("default", f)
     }

@@ -1531,23 +1531,21 @@ where
 
         // Compute the next aggregation step.
         let aggregation_job = aggregation_job.with_state(AggregationJobState::AwaitingRequest);
-        let report_aggregations = Arc::new(
-            compute_helper_aggregate_init(
-                datastore.clock(),
-                hpke_keypairs,
-                &vdaf,
-                AggregateInitMetrics::new(
-                    self.aggregate_step_failure_counter.clone(),
-                    self.early_report_clock_skew_histogram.clone(),
-                    self.past_report_clock_skew_histogram.clone(),
-                    self.keypair_use_counter.clone(),
-                ),
-                &task,
-                aggregation_job.aggregation_parameter(),
-                report_aggregations,
-            )
-            .await?,
-        );
+        let mut report_aggregations = compute_helper_aggregate_init(
+            datastore.clock(),
+            hpke_keypairs,
+            &vdaf,
+            AggregateInitMetrics::new(
+                self.aggregate_step_failure_counter.clone(),
+                self.early_report_clock_skew_histogram.clone(),
+                self.past_report_clock_skew_histogram.clone(),
+                self.keypair_use_counter.clone(),
+            ),
+            &task,
+            aggregation_job.aggregation_parameter(),
+            report_aggregations,
+        )
+        .await?;
 
         // Write results back to datastore.
         let metrics = AggregationJobWriterMetrics {
@@ -1566,7 +1564,7 @@ where
                 let metrics = metrics.clone();
                 let task_aggregation_counters = task_aggregation_counters.clone();
                 let aggregation_job = aggregation_job.clone();
-                let report_aggregations = Arc::clone(&report_aggregations);
+                let report_aggregations = std::mem::take(&mut report_aggregations);
                 let batch_aggregation_shard_count = self.batch_aggregation_shard_count;
 
                 Box::pin(async move {
@@ -1629,7 +1627,7 @@ where
 
         // Compute the next aggregation step.
         let aggregation_job = aggregation_job.with_state(AggregationJobState::AwaitingRequest);
-        let report_aggregations = compute_helper_aggregate_continue(
+        let mut report_aggregations = compute_helper_aggregate_continue(
             &vdaf,
             AggregateContinueMetrics::new(
                 self.aggregate_step_failure_counter.clone(),
@@ -1657,7 +1655,7 @@ where
                 let task = task.clone();
                 let metrics = metrics.clone();
                 let aggregation_job = aggregation_job.clone();
-                let report_aggregations = report_aggregations.clone();
+                let report_aggregations = std::mem::take(&mut report_aggregations);
                 let task_aggregation_counters = task_aggregation_counters.clone();
                 let batch_aggregation_shard_count = self.batch_aggregation_shard_count;
 

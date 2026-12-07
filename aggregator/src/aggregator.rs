@@ -2408,7 +2408,7 @@ impl VdafOps {
         log_forbidden_mutations: Option<PathBuf>,
         request_hash: [u8; 32],
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
-        report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
+        mut report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
     ) -> Result<Option<AggregationJobResp>, Error>
     where
         B: AccumulableBatchMode,
@@ -2417,17 +2417,16 @@ impl VdafOps {
         // Check if this is a repeated request, and if it is the same as before, send
         // the same response as last time.
         let aggregation_job = Arc::new(aggregation_job);
-        let report_aggregations = Arc::new(report_aggregations);
-        if let Some(verify_resps) = datastore
+        let (verify_resps, report_aggregations) = datastore
             .run_tx("aggregate_init_idempotecy", |tx| {
                 let vdaf = Arc::clone(&vdaf);
                 let task = Arc::clone(&task);
                 let aggregation_job = Arc::clone(&aggregation_job);
-                let report_aggregations = Arc::clone(&report_aggregations);
+                let report_aggregations = std::mem::take(&mut report_aggregations);
                 let log_forbidden_mutations = log_forbidden_mutations.clone();
 
                 Box::pin(async move {
-                    Self::check_aggregate_init_idempotency(
+                    let verify_resps = Self::check_aggregate_init_idempotency(
                         tx,
                         vdaf.as_ref(),
                         task.id(),
@@ -2436,11 +2435,14 @@ impl VdafOps {
                         report_aggregations.iter(),
                         log_forbidden_mutations,
                     )
-                    .await
+                    .await?;
+
+                    Ok((verify_resps, report_aggregations))
                 })
             })
-            .await?
-        {
+            .await?;
+
+        if let Some(verify_resps) = verify_resps {
             return Ok(Some(AggregationJobResp { verify_resps }));
         }
 
@@ -2452,7 +2454,7 @@ impl VdafOps {
             metrics.clone().into(),
             task.as_ref(),
             aggregation_job.aggregation_parameter(),
-            Arc::unwrap_or_clone(report_aggregations),
+            report_aggregations,
         )
         .await?;
 
@@ -2467,7 +2469,7 @@ impl VdafOps {
             log_forbidden_mutations,
             request_hash,
             aggregation_job,
-            Arc::new(report_aggregations),
+            report_aggregations,
         )
         .await?;
 
@@ -2501,12 +2503,10 @@ impl VdafOps {
             log_forbidden_mutations,
             request_hash,
             Arc::new(aggregation_job.with_state(AggregationJobState::Active)),
-            Arc::new(
-                report_aggregations
-                    .into_iter()
-                    .map(|ra| WritableReportAggregation::new(ra, None))
-                    .collect(),
-            ),
+            report_aggregations
+                .into_iter()
+                .map(|ra| WritableReportAggregation::new(ra, None))
+                .collect(),
         )
         .await?;
 
@@ -2523,7 +2523,7 @@ impl VdafOps {
         log_forbidden_mutations: Option<PathBuf>,
         request_hash: [u8; 32],
         aggregation_job: Arc<AggregationJob<SEED_SIZE, B, A>>,
-        report_aggregations: Arc<Vec<WritableReportAggregation<SEED_SIZE, A>>>,
+        mut report_aggregations: Vec<WritableReportAggregation<SEED_SIZE, A>>,
     ) -> Result<Vec<VerifyResp>, Error>
     where
         B: AccumulableBatchMode,
@@ -2536,7 +2536,7 @@ impl VdafOps {
                 let task = Arc::clone(&task);
                 let aggregation_job_writer_metrics = metrics.for_aggregation_job_writer();
                 let aggregation_job = Arc::clone(&aggregation_job);
-                let report_aggregations = Arc::clone(&report_aggregations);
+                let report_aggregations = std::mem::take(&mut report_aggregations);
                 let log_forbidden_mutations = log_forbidden_mutations.clone();
                 let task_aggregation_counters = task_aggregation_counters.clone();
 
