@@ -1372,9 +1372,9 @@ dependencies = [
 
 [[package]]
 name = "divviup-client"
-version = "0.5.12"
+version = "0.5.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51e2dccfbb40fc9240b12f41ce647d4b0841e237e611dc0435b582a56235aa0f"
+checksum = "088b6ad4db0762ccc7fe25d57eaa773f769c5fc45516a7a2ad288f0b0b6a5b2a"
 dependencies = [
  "base64 0.23.1",
  "email_address",
@@ -4260,7 +4260,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash",
  "rustls",
- "socket2 0.6.4",
+ "socket2 0.5.10",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -4299,7 +4299,7 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.6.4",
+ "socket2 0.5.10",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -4845,7 +4845,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d43fb82d550b07e6f929a58d7d0935182602f48ddead875f5ee313c41c8f07fe"
 dependencies = [
  "annotate-snippets",
- "base64 0.23.1",
+ "base64 0.21.7",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
