@@ -11,7 +11,7 @@ workflows:
         - 'docker/bake-action@v7.5.0'
         - 'docker/setup-buildx-action@v4.4.1'
         - 'dtolnay/rust-toolchain@master'
-        - 'embarkstudios/cargo-deny-action@v2.1.4'
+        - 'embarkstudios/cargo-deny-action@v2.1.5'
         - 'swatinem/rust-cache@v2.9.3'
     '.github/workflows/ci-migrations.yml':
         - 'actions/checkout@v7.0.1'
@@ -88,9 +88,9 @@ dependencies:
         commit: 'sha1-683b588c487a69d01f6c6ddf40f036ff682cc2c8'
         owner_id: 1940490
         repo_id: 260749683
-    'embarkstudios/cargo-deny-action@v2.1.4':
-        ref: 'v2.1.4'
-        commit: 'sha1-81891abc19297b21343b15ef67dc61e4aea74fda'
+    'embarkstudios/cargo-deny-action@v2.1.5':
+        ref: 'v2.1.5'
+        commit: 'sha1-bb119f768ea239e765aeaef5769558d4f21213aa'
         owner_id: 44887257
         repo_id: 228054692
     'google-github-actions/auth@v3.0.0':
