@@ -757,7 +757,7 @@ async fn upload_post(
         .into_async_read();
 
     let upload_errors = match aggregator
-        .handle_upload(&task_id, decode_reports_stream(body_reader))
+        .upload_reports(&task_id, decode_reports_stream(body_reader))
         .await
     {
         Ok(upload_errors) => upload_errors,
@@ -790,7 +790,7 @@ async fn aggregation_jobs_put(
     let auth_token = parse_auth_token_from_headers(&task_id, &headers)?;
     let taskprov_task_config = parse_taskprov_header_from_headers(&aggregator, &task_id, &headers)?;
     let response = aggregator
-        .handle_aggregate_init(
+        .create_aggregation_job(
             &task_id,
             &aggregation_job_id,
             &body,
@@ -823,7 +823,7 @@ async fn aggregation_jobs_post(
     let auth_token = parse_auth_token_from_headers(&task_id, &headers)?;
     let taskprov_task_config = parse_taskprov_header_from_headers(&aggregator, &task_id, &headers)?;
     let response = aggregator
-        .handle_aggregate_continue(
+        .continue_aggregation_job(
             &task_id,
             &aggregation_job_id,
             &body,
@@ -862,7 +862,7 @@ async fn aggregation_jobs_get(
         .ok_or_else(|| Error::BadRequest("missing step query parameter".into()))?;
 
     let response = aggregator
-        .handle_aggregate_get(
+        .get_aggregation_job(
             &task_id,
             &aggregation_job_id,
             auth_token,
@@ -894,7 +894,7 @@ async fn aggregation_jobs_delete(
     let taskprov_task_config = parse_taskprov_header_from_headers(&aggregator, &task_id, &headers)?;
 
     aggregator
-        .handle_aggregate_delete(
+        .delete_aggregation_job(
             &task_id,
             &aggregation_job_id,
             auth_token,
@@ -919,7 +919,7 @@ async fn collection_jobs_post(
 
     let auth_token = parse_auth_token_from_headers(&task_id, &headers)?;
     let (collection_job_id, collection_job_resp) = aggregator
-        .handle_create_collection_job(&task_id, &body, auth_token)
+        .create_collection_job(&task_id, &body, auth_token)
         .await?;
 
     let resp = match collection_job_resp {
@@ -946,7 +946,7 @@ async fn collection_jobs_get(
 ) -> Result<Response, Error> {
     let auth_token = parse_auth_token_from_headers(&path.task_id, &headers)?;
     let resp = match aggregator
-        .handle_get_collection_job(&path.task_id, &path.collection_job_id, auth_token)
+        .get_collection_job(&path.task_id, &path.collection_job_id, auth_token)
         .await?
     {
         Some(response_bytes) => (
@@ -971,7 +971,7 @@ async fn collection_jobs_delete(
 ) -> Result<StatusCode, Error> {
     let auth_token = parse_auth_token_from_headers(&path.task_id, &headers)?;
     aggregator
-        .handle_delete_collection_job(&path.task_id, &path.collection_job_id, auth_token)
+        .delete_collection_job(&path.task_id, &path.collection_job_id, auth_token)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -991,7 +991,7 @@ async fn aggregate_shares_post(
     let auth_token = parse_auth_token_from_headers(&task_id, &headers)?;
     let taskprov_task_config = parse_taskprov_header_from_headers(&aggregator, &task_id, &headers)?;
     let (agg_share_id, response_bytes) = aggregator
-        .handle_post_aggregate_share(&task_id, &body, auth_token, taskprov_task_config.as_ref())
+        .create_aggregate_share(&task_id, &body, auth_token, taskprov_task_config.as_ref())
         .await?;
 
     Ok((
@@ -1015,7 +1015,7 @@ async fn aggregate_shares_get(
     let taskprov_task_config =
         parse_taskprov_header_from_headers(&aggregator, &path.task_id, &headers)?;
     let response_bytes = aggregator
-        .handle_get_aggregate_share(
+        .get_aggregate_share(
             &path.task_id,
             &path.aggregate_share_id,
             auth_token,
@@ -1044,7 +1044,7 @@ async fn aggregate_shares_delete(
     let taskprov_task_config = parse_taskprov_header_from_headers(&aggregator, &task_id, &headers)?;
     let aggregate_share_id = path.aggregate_share_id;
     aggregator
-        .handle_delete_aggregate_share(
+        .delete_aggregate_share(
             &task_id,
             &aggregate_share_id,
             auth_token,
