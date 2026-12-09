@@ -6,10 +6,9 @@ use janus_aggregator_core::{
         self, Transaction,
         models::{ExpirableAggregateShareJob, ExpirableCollectionJob, LeaderStoredReport},
     },
-    task::AggregatorTask,
 };
 use janus_messages::{
-    BatchId, Interval, Query,
+    BatchId, Interval, Query, TaskId,
     batch_mode::{BatchMode, LeaderSelected, TimeInterval},
 };
 
@@ -84,7 +83,7 @@ pub trait CollectableBatchMode: CoreCollectableBatchMode + AccumulableBatchMode 
     async fn aggregate_share_jobs_intersecting_batch_identifier<const SEED_SIZE: usize, A>(
         tx: &Transaction<'_>,
         vdaf: &A,
-        task: &AggregatorTask,
+        task_id: TaskId,
         batch_identifier: &Self::BatchIdentifier,
     ) -> Result<
         impl Iterator<Item = ExpirableAggregateShareJob<SEED_SIZE, Self, A>> + Send + Sync,
@@ -103,7 +102,7 @@ pub trait CollectableBatchMode: CoreCollectableBatchMode + AccumulableBatchMode 
     async fn collection_jobs_intersecting_query<const SEED_SIZE: usize, A>(
         tx: &Transaction<'_>,
         vdaf: &A,
-        task: &AggregatorTask,
+        task_id: TaskId,
         query: &Query<Self>,
     ) -> Result<
         impl Iterator<Item = ExpirableCollectionJob<SEED_SIZE, Self, A>> + Send + Sync,
@@ -118,7 +117,7 @@ impl CollectableBatchMode for TimeInterval {
     async fn aggregate_share_jobs_intersecting_batch_identifier<const SEED_SIZE: usize, A>(
         tx: &Transaction<'_>,
         vdaf: &A,
-        task: &AggregatorTask,
+        task_id: TaskId,
         batch_identifier: &Interval,
     ) -> Result<
         impl Iterator<Item = ExpirableAggregateShareJob<SEED_SIZE, Self, A>> + Send + Sync,
@@ -128,7 +127,7 @@ impl CollectableBatchMode for TimeInterval {
         A: AsyncAggregator<SEED_SIZE>,
     {
         Ok(tx
-            .get_aggregate_share_jobs_intersecting_interval(vdaf, task.id(), batch_identifier)
+            .get_aggregate_share_jobs_intersecting_interval(vdaf, &task_id, batch_identifier)
             .await?
             .into_iter())
     }
@@ -139,14 +138,14 @@ impl CollectableBatchMode for TimeInterval {
     >(
         tx: &Transaction<'_>,
         vdaf: &A,
-        task: &AggregatorTask,
+        task_id: TaskId,
         query: &Query<Self>,
     ) -> Result<
         impl Iterator<Item = ExpirableCollectionJob<SEED_SIZE, Self, A>> + Send + Sync,
         datastore::Error,
     > {
         Ok(tx
-            .get_collection_jobs_intersecting_interval(vdaf, task.id(), query.query_body())
+            .get_collection_jobs_intersecting_interval(vdaf, &task_id, query.query_body())
             .await?
             .into_iter())
     }
@@ -157,7 +156,7 @@ impl CollectableBatchMode for LeaderSelected {
     async fn aggregate_share_jobs_intersecting_batch_identifier<const SEED_SIZE: usize, A>(
         tx: &Transaction<'_>,
         vdaf: &A,
-        task: &AggregatorTask,
+        task_id: TaskId,
         batch_id: &BatchId,
     ) -> Result<
         impl Iterator<Item = ExpirableAggregateShareJob<SEED_SIZE, Self, A>> + Send + Sync,
@@ -167,7 +166,7 @@ impl CollectableBatchMode for LeaderSelected {
         A: AsyncAggregator<SEED_SIZE>,
     {
         Ok(tx
-            .get_aggregate_share_jobs_by_batch_id(vdaf, task.id(), batch_id)
+            .get_aggregate_share_jobs_by_batch_id(vdaf, &task_id, batch_id)
             .await?
             .into_iter())
     }
@@ -178,14 +177,14 @@ impl CollectableBatchMode for LeaderSelected {
     >(
         tx: &Transaction<'_>,
         vdaf: &A,
-        task: &AggregatorTask,
+        task_id: TaskId,
         query: &Query<Self>,
     ) -> Result<
         impl Iterator<Item = ExpirableCollectionJob<SEED_SIZE, Self, A>> + Send + Sync,
         datastore::Error,
     > {
         Ok(tx
-            .get_collection_job_by_query(vdaf, task.id(), query)
+            .get_collection_job_by_query(vdaf, &task_id, query)
             .await?
             .into_iter())
     }
