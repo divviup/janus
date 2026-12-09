@@ -1,7 +1,7 @@
 //! In-memory accumulation of aggregation job (& report aggregation) writes, along with related
 //! batch aggregation writes.
 
-use std::{borrow::Cow, collections::HashMap, marker::PhantomData, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, fmt::Debug};
 
 use async_trait::async_trait;
 use futures::future::try_join_all;
@@ -11,17 +11,17 @@ use janus_aggregator_core::{
     datastore::{
         Error, Transaction,
         models::{
-            AggregationJob, AggregationJobState, BatchAggregation, BatchAggregationState,
-            ReportAggregation, ReportAggregationMetadata, ReportAggregationMetadataState,
-            ReportAggregationState,
+            AggregationJob, AggregationJobBase, AggregationJobDatastoreId, AggregationJobState,
+            BatchAggregation, BatchAggregationState, ReportAggregation, ReportAggregationBase,
+            ReportAggregationMetadata, ReportAggregationMetadataState, ReportAggregationState,
+            UnwrittenAggregationJob, UnwrittenReportAggregation,
         },
         task_counters::TaskAggregationCounter,
     },
-    task::AggregatorTask,
 };
 use janus_core::{report_id::ReportIdChecksumExt as _, vdaf::VdafInstance};
 use janus_messages::{
-    AggregationJobId, Interval, ReportError, ReportId, ReportIdChecksum, Time, VerifyResp,
+    AggregationJobId, Interval, ReportError, ReportId, ReportIdChecksum, TaskId, Time, VerifyResp,
     VerifyStepResult,
 };
 use opentelemetry::{
@@ -35,61 +35,84 @@ use tracing::{Level, warn};
 use crate::{Operation, metrics::aggregate_step_failure_types::ACCUMULATE_FAILURE};
 
 /// Buffers pending writes to aggregation jobs and their report aggregations.
-pub struct AggregationJobWriter<const SEED_SIZE: usize, B, A, WT, RA>
+///
+/// At write time, the state of aggregation jobs is updated based on the state of the constituent
+/// report aggregations, and the relevant batch aggregations are updated as appropriate with output
+/// shares from finished report aggregations.
+///
+/// There are three settings where this is used:
+///
+/// When the leader is creating aggregation jobs in the aggregation job creator, we are writing new
+/// `aggregation_jobs` rows and writing new `report_aggregations` rows corresponding to existing
+/// `client_reports` rows, which get scrubbed.
+///
+/// When the helper is creating an aggregation job while handling an aggregation job initialization
+/// request, we are writing a new `aggregation_jobs` row, new `report_aggregations` rows
+/// corresponding to the report shares in the request and new `client_reports` rows containing
+/// scrubbed reports for those same shares.
+///
+/// When either aggregator is updating an aggregation job based on the most recent message from its
+/// peer, we are updating existing `aggregation_job` and `report_aggregations` rows.
+///
+/// Each of these cases uses different representations of aggregation jobs and report aggregations.
+/// For example, when writing new aggregation jobs, we use [`UnwrittenAggregationJob`], but we use
+/// [`AggregationJob`] when updating.
+///
+/// Not all possible combinations of aggregation job and report aggregation representations are
+/// valid, so we use implementations of [`WriteType`] to associate representations with the specific
+/// logic to handle writing or updating them.
+pub struct AggregationJobWriter<const SEED_SIZE: usize, B, A, WT>
 where
     B: AccumulableBatchMode,
     A: AsyncAggregator<SEED_SIZE>,
+    WT: WriteType<SEED_SIZE, B, A>,
 {
-    task: Arc<AggregatorTask>,
+    task_id: TaskId,
     batch_aggregation_shard_count: u64,
     aggregation_parameter: Option<A::AggregationParam>,
-    aggregation_jobs: HashMap<AggregationJobId, AggregationJobInfo<SEED_SIZE, B, A, RA>>,
-    by_batch_identifier_index: HashMap<B::BatchIdentifier, HashMap<AggregationJobId, Vec<usize>>>,
+    /// Generator for keys in aggregation job hashmaps.
+    ///
+    /// Ultimately, an [`AggregationJobDatastoreID`] represents a DB primary key value. But this
+    /// structure's job is to buffer writes to the database, meaning that it can't yet know what
+    /// `id` will be assigned to some job. But we still need to be able to distinguish aggregation
+    /// jobs and map report aggregations to them. So we use synthetic datastore IDs generated from
+    /// this counter, which are used purely within this module. When aggregation jobs and report
+    /// aggregations are written to storage, the datastore assigns a real datastore ID.
+    aggregation_job_datastore_id_counter: AggregationJobDatastoreId,
+    #[allow(clippy::type_complexity)]
+    aggregation_jobs: HashMap<
+        AggregationJobDatastoreId,
+        AggregationJobInfo<A::OutputShare, WT::AggregationJob, WT::ReportAggregation>,
+    >,
+    by_batch_identifier_index:
+        HashMap<B::BatchIdentifier, HashMap<AggregationJobDatastoreId, Vec<usize>>>,
     metrics: Option<AggregationJobWriterMetrics>,
     task_aggregation_counters: TaskAggregationCounter,
-
-    _phantom_wt: PhantomData<WT>,
 }
 
-/// Metrics for the aggregation job writer.
-#[derive(Clone)]
-pub struct AggregationJobWriterMetrics {
-    pub report_aggregation_success_counter: Counter<u64>,
-    pub aggregate_step_failure_counter: Counter<u64>,
-    pub aggregated_report_share_dimension_histogram: Histogram<u64>,
-}
-
-#[allow(private_bounds)]
-impl<const SEED_SIZE: usize, A, B, WT, RA> AggregationJobWriter<SEED_SIZE, B, A, WT, RA>
+impl<const SEED_SIZE: usize, A, B, WT> AggregationJobWriter<SEED_SIZE, B, A, WT>
 where
     B: AccumulableBatchMode,
     A: AsyncAggregator<SEED_SIZE>,
-    WT: WriteType,
-    RA: ReportAggregationUpdate<SEED_SIZE, A>,
+    WT: WriteType<SEED_SIZE, B, A>,
 {
     /// Create a new, empty aggregation job writer.
     pub fn new(
-        task: Arc<AggregatorTask>,
+        task_id: TaskId,
         batch_aggregation_shard_count: u64,
         metrics: Option<AggregationJobWriterMetrics>,
         task_aggregation_counters: TaskAggregationCounter,
     ) -> Self {
         Self {
-            task,
+            task_id,
             batch_aggregation_shard_count,
             aggregation_parameter: None,
+            aggregation_job_datastore_id_counter: AggregationJobDatastoreId::from(0),
             aggregation_jobs: HashMap::new(),
             by_batch_identifier_index: HashMap::new(),
             metrics,
             task_aggregation_counters,
-
-            _phantom_wt: PhantomData,
         }
-    }
-
-    /// Returns true if this aggregation job writer does not contain any aggregation jobs.
-    pub fn is_empty(&self) -> bool {
-        self.aggregation_jobs.is_empty()
     }
 
     /// Returns the aggregation parameter of the aggregation jobs, if known.
@@ -125,33 +148,42 @@ where
     /// aggregation jobs.
     pub fn put(
         &mut self,
-        aggregation_job: AggregationJob<SEED_SIZE, B, A>,
-        mut report_aggregations: Vec<RA>,
+        aggregation_job: WT::AggregationJob,
+        mut report_aggregations: Vec<
+            WritableReportAggregation<A::OutputShare, WT::ReportAggregation>,
+        >,
     ) -> Result<(), Error> {
         self.update_aggregation_parameter(aggregation_job.aggregation_parameter());
 
-        report_aggregations.sort_unstable_by_key(RA::ord);
+        report_aggregations.sort_unstable_by_key(|ra| ra.report_aggregation().ord());
 
         // Compute batch identifiers first, since computing the batch identifier is fallible and
         // it's nicer to not have to unwind state modifications if we encounter an error.
         let batch_identifiers = report_aggregations
             .iter()
-            .map(|ra| B::to_batch_identifier(aggregation_job.partial_batch_identifier(), ra.time()))
+            .map(|ra| {
+                B::to_batch_identifier(
+                    aggregation_job.partial_batch_identifier(),
+                    ra.report_aggregation.time(),
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?;
         assert_eq!(batch_identifiers.len(), report_aggregations.len());
 
         // Modify our state to record this aggregation job. (starting here, failure is not allowed)
+        let datastore_id = self.aggregation_job_datastore_id_counter.increment();
+
         for (idx, batch_identifier) in batch_identifiers.into_iter().enumerate() {
             self.by_batch_identifier_index
                 .entry(batch_identifier)
                 .or_default()
-                .entry(*aggregation_job.id())
+                .entry(datastore_id)
                 .or_default()
                 .push(idx);
         }
 
         self.aggregation_jobs.insert(
-            *aggregation_job.id(),
+            datastore_id,
             AggregationJobInfo {
                 aggregation_job,
                 report_aggregations,
@@ -178,13 +210,13 @@ where
     )]
     pub async fn write(
         &self,
+        vdaf: &A,
         tx: &Transaction<'_>,
-        vdaf: Arc<A>,
-    ) -> Result<HashMap<AggregationJobId, Vec<VerifyResp>>, Error> {
+    ) -> Result<HashMap<AggregationJobDatastoreId, Vec<VerifyResp>>, Error> {
         // Read & update state based on the aggregation jobs to be written. We will read batch
         // aggregations, then update aggregation jobs/report aggregations/batch aggregations based
         // on the state we read.
-        let mut state = WriteState::new(tx, vdaf.as_ref(), self).await?;
+        let mut state = WriteState::new(tx, vdaf, self).await?;
         state.fail_report_aggregations_for_collected_batches();
         state.update_batch_aggregations_from_report_aggregations()?;
         state.update_aggregation_job_state_from_report_aggregations();
@@ -240,88 +272,185 @@ where
                     agg_job_info
                         .report_aggregations
                         .iter()
-                        .map(AsRef::as_ref)
-                        .filter_map(RA::Borrowed::last_verify_resp)
+                        .filter_map(|v| v.report_aggregation.last_verify_resp())
                         .cloned()
                         .collect(),
                 )
             })
             .collect())
     }
-
-    fn update_metrics<F: FnOnce(&AggregationJobWriterMetrics)>(&self, f: F) {
-        if let Some(metrics) = self.metrics.as_ref() {
-            f(metrics)
-        }
-    }
 }
 
-/// Generic callback used in the internals of aggregation job writers. Different implementations are
-/// used when creating new aggregation jobs versus updating existing aggregation jobs.
+/// Generic callback used in the internals of [`AggregationJobWriter`].
+///
+/// Different implementations and different representations of aggregation jobs and report
+/// aggregations are used in different scenarios.
+///
+/// For example, if we are creating a new row in the `aggregation_jobs` table, then we can't yet
+/// know what [`AggregationJobDatastoreId`] will be assigned, so we would use
+/// [`UnwrittenAggregationJob`]. But if we're updating a row that already exists, then we use an
+/// [`AggregationJob`] value.
 #[async_trait]
-trait WriteType {
+pub trait WriteType<const SEED_SIZE: usize, B: AccumulableBatchMode, A: AsyncAggregator<SEED_SIZE>>
+{
+    /// The representation of an aggregation job.
+    type AggregationJob: AggregationJobWrite<A::AggregationParam, B::PartialBatchIdentifier>;
+
+    /// The representation of a report aggregation.
+    type ReportAggregation: ReportAggregationWrite;
+
     /// Writes an aggregation job back to the datastore.
-    async fn write_aggregation_job<'a, const SEED_SIZE: usize, B, A, RA>(
+    #[allow(private_interfaces)]
+    async fn write_aggregation_job<'a>(
         tx: &Transaction<'_>,
-        aggregation_job_info: &CowAggregationJobInfo<'a, SEED_SIZE, B, A, RA>,
-    ) -> Result<(), Error>
-    where
-        B: AccumulableBatchMode,
-        A: AsyncAggregator<SEED_SIZE>,
-        RA: ReportAggregationUpdate<SEED_SIZE, A>;
+        aggregation_job_info: &CowAggregationJobInfo<
+            'a,
+            A::OutputShare,
+            Self::AggregationJob,
+            Self::ReportAggregation,
+        >,
+    ) -> Result<(), Error>;
 
-    fn update_batch_aggregation_for_agg_job<const SEED_SIZE: usize, B, A>(
+    fn update_batch_aggregation_for_agg_job(
         batch_aggregation: &mut BatchAggregation<SEED_SIZE, B, A>,
-        aggregation_job: &AggregationJob<SEED_SIZE, B, A>,
-    ) -> Result<(), Error>
-    where
-        B: AccumulableBatchMode,
-        A: AsyncAggregator<SEED_SIZE>;
+        aggregation_job: &Self::AggregationJob,
+    ) -> Result<(), Error>;
 }
 
-/// Represents the initial write of a set of aggregation jobs.
-pub struct InitialWrite;
+/// The leader writing a new aggregation job.
+///
+/// New `report_aggregations` rows are constructed from existing `client_reports` rows, which are
+/// then scrubbed.
+pub struct LeaderInitialWrite;
 
 #[async_trait]
-impl WriteType for InitialWrite {
-    async fn write_aggregation_job<'a, const SEED_SIZE: usize, B, A, RA>(
+impl<const SEED_SIZE: usize, B, A> WriteType<SEED_SIZE, B, A> for LeaderInitialWrite
+where
+    B: AccumulableBatchMode,
+    A: AsyncAggregator<SEED_SIZE>,
+{
+    type AggregationJob = UnwrittenAggregationJob<SEED_SIZE, B, A>;
+    type ReportAggregation = ReportAggregationMetadata;
+
+    #[allow(private_interfaces)]
+    async fn write_aggregation_job<'a>(
         tx: &Transaction<'_>,
-        aggregation_job_info: &CowAggregationJobInfo<'a, SEED_SIZE, B, A, RA>,
-    ) -> Result<(), Error>
-    where
-        B: AccumulableBatchMode,
-        A: AsyncAggregator<SEED_SIZE>,
-        RA: ReportAggregationUpdate<SEED_SIZE, A>,
-    {
-        // These operations must occur serially since report aggregation rows have a
-        // foreign-key constraint on the related aggregation job existing. We could
-        // speed things up for initial writes by switching to DEFERRED constraints:
-        // https://www.postgresql.org/docs/current/sql-set-constraints.html
-        tx.put_aggregation_job(&aggregation_job_info.aggregation_job)
+        aggregation_job_info: &CowAggregationJobInfo<
+            'a,
+            A::OutputShare,
+            UnwrittenAggregationJob<SEED_SIZE, B, A>,
+            ReportAggregationMetadata,
+        >,
+    ) -> Result<(), Error> {
+        let job_id = tx
+            .put_aggregation_job(&aggregation_job_info.aggregation_job)
             .await?;
+
+        // We must write the aggregation job first since report aggregation rows have a
+        // foreign-key constraint on the related aggregation job existing. We could speed
+        // things up for initial writes by switching to DEFERRED constraints:
+        // https://www.postgresql.org/docs/current/sql-set-constraints.html
         try_join_all(
             aggregation_job_info
                 .report_aggregations
                 .iter()
-                .map(|ra| ra.write_new(tx)),
+                .map(|ra| tx.put_leader_report_aggregation(job_id, ra.report_aggregation())),
         )
+        .await?;
+
+        // Scrub the reports we just created report aggregations for.
+        // Report scrubbing must wait until after report aggregations have been created,
+        // because they have a write-after-read antidependency on the report shares.
+        try_join_all(aggregation_job_info.report_aggregations.iter().map(|ra| {
+            tx.scrub_client_report(
+                aggregation_job_info.aggregation_job.task_id(),
+                ra.report_aggregation().report_id(),
+            )
+        }))
         .await?;
         Ok(())
     }
 
-    fn update_batch_aggregation_for_agg_job<const SEED_SIZE: usize, B, A>(
+    fn update_batch_aggregation_for_agg_job(
         batch_aggregation: &mut BatchAggregation<SEED_SIZE, B, A>,
-        aggregation_job: &AggregationJob<SEED_SIZE, B, A>,
-    ) -> Result<(), Error>
-    where
-        B: AccumulableBatchMode,
-        A: AsyncAggregator<SEED_SIZE>,
-    {
+        aggregation_job: &UnwrittenAggregationJob<SEED_SIZE, B, A>,
+    ) -> Result<(), Error> {
         // For new writes (inserts) of aggregation jobs in a non-terminal state, increment
         // aggregation_jobs_created.
-        if aggregation_job.state() == &AggregationJobState::Active
-            || aggregation_job.state() == &AggregationJobState::AwaitingRequest
-        {
+        if !aggregation_job.state().terminal() {
+            *batch_aggregation = BatchAggregation::new(
+                *batch_aggregation.task_id(),
+                batch_aggregation.batch_identifier().clone(),
+                batch_aggregation.aggregation_parameter().clone(),
+                batch_aggregation.ord(),
+                Interval::EMPTY,
+                BatchAggregationState::Aggregating {
+                    aggregate_share: None,
+                    report_count: 0,
+                    checksum: ReportIdChecksum::default(),
+                    aggregation_jobs_created: 1,
+                    aggregation_jobs_terminated: 0,
+                },
+            )
+            .merged_with(batch_aggregation)?;
+        }
+        Ok(())
+    }
+}
+
+/// The helper writing a new aggregation job.
+///
+/// New `report_aggregations` rows are constructed from an incoming `AggregationJobInitializeReq`
+/// and new `client_reports` rows are created in a scrubbed state.
+pub struct HelperInitialWrite;
+
+#[async_trait]
+impl<const SEED_SIZE: usize, B, A> WriteType<SEED_SIZE, B, A> for HelperInitialWrite
+where
+    B: AccumulableBatchMode,
+    A: AsyncAggregator<SEED_SIZE>,
+{
+    type AggregationJob = UnwrittenAggregationJob<SEED_SIZE, B, A>;
+    type ReportAggregation = UnwrittenReportAggregation<SEED_SIZE, A>;
+
+    #[allow(private_interfaces)]
+    async fn write_aggregation_job<'a>(
+        tx: &Transaction<'_>,
+        aggregation_job_info: &CowAggregationJobInfo<
+            'a,
+            A::OutputShare,
+            UnwrittenAggregationJob<SEED_SIZE, B, A>,
+            UnwrittenReportAggregation<SEED_SIZE, A>,
+        >,
+    ) -> Result<(), Error> {
+        let job_id = tx
+            .put_aggregation_job(&aggregation_job_info.aggregation_job)
+            .await?;
+
+        try_join_all(
+            aggregation_job_info
+                .report_aggregations
+                .iter()
+                .map(|ra| async {
+                    let ra = ra
+                        .report_aggregation
+                        .clone()
+                        .into_report_aggregation(job_id);
+                    tx.put_report_aggregation(&ra).await
+                }),
+        )
+        .await?;
+
+        Ok(())
+    }
+
+    fn update_batch_aggregation_for_agg_job(
+        batch_aggregation: &mut BatchAggregation<SEED_SIZE, B, A>,
+        aggregation_job: &UnwrittenAggregationJob<SEED_SIZE, B, A>,
+    ) -> Result<(), Error> {
+        // For new writes (inserts) of aggregation jobs in a non-terminal state, increment
+        // aggregation_jobs_created.
+        if !aggregation_job.state().terminal() {
             *batch_aggregation = BatchAggregation::new(
                 *batch_aggregation.task_id(),
                 batch_aggregation.batch_identifier().clone(),
@@ -346,42 +475,44 @@ impl WriteType for InitialWrite {
 pub struct UpdateWrite;
 
 #[async_trait]
-impl WriteType for UpdateWrite {
-    async fn write_aggregation_job<'a, const SEED_SIZE: usize, B, A, RA>(
+impl<const SEED_SIZE: usize, B, A> WriteType<SEED_SIZE, B, A> for UpdateWrite
+where
+    B: AccumulableBatchMode,
+    A: AsyncAggregator<SEED_SIZE>,
+{
+    type AggregationJob = AggregationJob<SEED_SIZE, B, A>;
+    type ReportAggregation = ReportAggregation<SEED_SIZE, A>;
+
+    #[allow(private_interfaces)]
+    async fn write_aggregation_job<'a>(
         tx: &Transaction<'_>,
-        aggregation_job_info: &CowAggregationJobInfo<'a, SEED_SIZE, B, A, RA>,
-    ) -> Result<(), Error>
-    where
-        B: AccumulableBatchMode,
-        A: AsyncAggregator<SEED_SIZE>,
-        RA: ReportAggregationUpdate<SEED_SIZE, A>,
-    {
+        aggregation_job_info: &CowAggregationJobInfo<
+            'a,
+            A::OutputShare,
+            AggregationJob<SEED_SIZE, B, A>,
+            ReportAggregation<SEED_SIZE, A>,
+        >,
+    ) -> Result<(), Error> {
         try_join!(
             tx.update_aggregation_job(&aggregation_job_info.aggregation_job),
             try_join_all(
                 aggregation_job_info
                     .report_aggregations
                     .iter()
-                    .map(|ra| ra.write_update(tx)),
+                    .map(|ra| tx.update_report_aggregation(&ra.report_aggregation)),
             )
         )?;
         Ok(())
     }
 
-    fn update_batch_aggregation_for_agg_job<const SEED_SIZE: usize, B, A>(
+    fn update_batch_aggregation_for_agg_job(
         batch_aggregation: &mut BatchAggregation<SEED_SIZE, B, A>,
         aggregation_job: &AggregationJob<SEED_SIZE, B, A>,
-    ) -> Result<(), Error>
-    where
-        B: AccumulableBatchMode,
-        A: AsyncAggregator<SEED_SIZE>,
-    {
+    ) -> Result<(), Error> {
         // For updates of aggregation jobs into a terminal state, increment
         // aggregation_jobs_terminated. (This is safe to do since we will not process a terminal
         // aggregation job again.)
-        if aggregation_job.state() != &AggregationJobState::Active
-            && aggregation_job.state() != &AggregationJobState::AwaitingRequest
-        {
+        if aggregation_job.state().terminal() {
             *batch_aggregation = BatchAggregation::new(
                 *batch_aggregation.task_id(),
                 batch_aggregation.batch_identifier().clone(),
@@ -407,64 +538,56 @@ impl WriteType for UpdateWrite {
 /// This tracks in-memory adjustments to aggregation jobs and report aggregations behind
 /// copy-on-write smart pointers, and maintains indices to efficiently look up aggregation jobs,
 /// report aggregations, and batch aggregations.
-struct WriteState<'a, const SEED_SIZE: usize, B, A, WT, RA>
+struct WriteState<'a, const SEED_SIZE: usize, B, A, WT>
 where
     B: AccumulableBatchMode,
     A: AsyncAggregator<SEED_SIZE>,
-    RA: ReportAggregationUpdate<SEED_SIZE, A>,
+    WT: WriteType<SEED_SIZE, B, A>,
 {
-    writer: &'a AggregationJobWriter<SEED_SIZE, B, A, WT, RA>,
+    writer: &'a AggregationJobWriter<SEED_SIZE, B, A, WT>,
     batch_aggregation_ord: u64,
-    by_aggregation_job: HashMap<AggregationJobId, CowAggregationJobInfo<'a, SEED_SIZE, B, A, RA>>,
+    #[allow(clippy::type_complexity)]
+    by_aggregation_job: HashMap<
+        AggregationJobDatastoreId,
+        CowAggregationJobInfo<'a, A::OutputShare, WT::AggregationJob, WT::ReportAggregation>,
+    >,
     batch_aggregations: HashMap<B::BatchIdentifier, (Operation, BatchAggregation<SEED_SIZE, B, A>)>,
 }
 
 /// An aggregation job and its accompanying report aggregations.
-struct AggregationJobInfo<const SEED_SIZE: usize, B, A, RA>
-where
-    B: AccumulableBatchMode,
-    A: AsyncAggregator<SEED_SIZE>,
-{
-    aggregation_job: AggregationJob<SEED_SIZE, B, A>,
-    report_aggregations: Vec<RA>,
+struct AggregationJobInfo<OS: Clone, AJ: Clone, RA: Clone> {
+    aggregation_job: AJ,
+    report_aggregations: Vec<WritableReportAggregation<OS, RA>>,
 }
 
 /// Copy-on-write version of [`AggregationJobInfo`].
-struct CowAggregationJobInfo<'a, const SEED_SIZE: usize, B, A, RA>
-where
-    B: AccumulableBatchMode,
-    A: AsyncAggregator<SEED_SIZE>,
-    RA: ReportAggregationUpdate<SEED_SIZE, A>,
-{
-    aggregation_job: Cow<'a, AggregationJob<SEED_SIZE, B, A>>,
-    report_aggregations: Vec<Cow<'a, RA::Borrowed>>,
+struct CowAggregationJobInfo<'a, OS: Clone, AJ: Clone, RA: Clone> {
+    aggregation_job: Cow<'a, AJ>,
+    report_aggregations: Vec<Cow<'a, WritableReportAggregation<OS, RA>>>,
 }
 
-impl<'a, const SEED_SIZE: usize, B, A, WT, RA> WriteState<'a, SEED_SIZE, B, A, WT, RA>
+impl<'a, const SEED_SIZE: usize, B, A, WT> WriteState<'a, SEED_SIZE, B, A, WT>
 where
     B: AccumulableBatchMode,
     A: AsyncAggregator<SEED_SIZE>,
-    WT: WriteType,
-    RA: ReportAggregationUpdate<SEED_SIZE, A>,
+    WT: WriteType<SEED_SIZE, B, A>,
 {
     /// Construct a new set of lookup maps and copy-on-write data structures, from a provided set of
     /// aggregation jobs and the current state of the datastore.
     pub async fn new(
         tx: &Transaction<'_>,
         vdaf: &A,
-        writer: &'a AggregationJobWriter<SEED_SIZE, B, A, WT, RA>,
+        writer: &'a AggregationJobWriter<SEED_SIZE, B, A, WT>,
     ) -> Result<Self, Error> {
-        let aggregation_parameter = match writer.aggregation_parameter() {
-            Some(aggregation_parameter) => aggregation_parameter,
-            // None means no aggregation jobs to write, so we can safely short-circuit.
-            None => {
-                return Ok(Self {
-                    writer,
-                    batch_aggregation_ord: 0,
-                    by_aggregation_job: HashMap::default(),
-                    batch_aggregations: HashMap::default(),
-                });
-            }
+        let aggregation_parameter = if let Some(ap) = writer.aggregation_parameter() {
+            ap
+        } else {
+            return Ok(Self {
+                writer,
+                batch_aggregation_ord: 0,
+                by_aggregation_job: HashMap::default(),
+                batch_aggregations: HashMap::default(),
+            });
         };
 
         // Create a copy-on-write instance of our state to allow efficient imperative updates with
@@ -476,20 +599,20 @@ where
             .iter()
             .map(
                 |(
-                    aggregation_job_id,
+                    aggregation_job_datastore_id,
                     AggregationJobInfo {
                         aggregation_job,
                         report_aggregations,
                     },
                 )| {
                     (
-                        *aggregation_job_id,
+                        *aggregation_job_datastore_id,
                         CowAggregationJobInfo {
                             aggregation_job: Cow::Borrowed(aggregation_job),
                             report_aggregations: report_aggregations
                                 .iter()
-                                .map(RA::borrow)
-                                .collect::<Vec<_>>(),
+                                .map(Cow::Borrowed)
+                                .collect(),
                         },
                     )
                 },
@@ -502,7 +625,7 @@ where
             |batch_identifier| {
                 tx.get_batch_aggregation::<SEED_SIZE, B, A>(
                     vdaf,
-                    writer.task.id(),
+                    &writer.task_id,
                     batch_identifier,
                     aggregation_parameter,
                     batch_aggregation_ord,
@@ -551,7 +674,7 @@ where
                     .get(aggregation_job_id)
                     .unwrap()
                     .aggregation_job;
-                if matches!(aggregation_job.state(), AggregationJobState::Abandoned) {
+                if aggregation_job.state().abandoned() {
                     continue;
                 }
 
@@ -564,14 +687,13 @@ where
                         .report_aggregations
                         .get_mut(*idx)
                         .unwrap();
-                    if report_aggregation.is_failed() {
+                    if report_aggregation.report_aggregation.is_failed() {
                         continue;
                     }
 
-                    *report_aggregation.to_mut() = report_aggregation
-                        .as_ref()
-                        .clone()
-                        .with_failure(ReportError::BatchCollected);
+                    report_aggregation
+                        .to_mut()
+                        .set_failure(ReportError::BatchCollected);
                 }
             }
         }
@@ -579,10 +701,11 @@ where
 
     /// Update batch aggregations to reflect the report aggregations that will be written.
     fn update_batch_aggregations_from_report_aggregations(&mut self) -> Result<(), Error> {
-        let aggregation_parameter = match self.writer.aggregation_parameter() {
-            Some(aggregation_parameter) => aggregation_parameter,
+        let aggregation_parameter = if let Some(ap) = self.writer.aggregation_parameter() {
+            ap
+        } else {
             // None means there are no aggregation jobs to write, so we can safely short-circuit.
-            None => return Ok(()),
+            return Ok(());
         };
 
         for (batch_identifier, by_aggregation_job_index) in &self.writer.by_batch_identifier_index {
@@ -595,7 +718,7 @@ where
                     (
                         Operation::Put,
                         BatchAggregation::new(
-                            *self.writer.task.id(),
+                            self.writer.task_id,
                             batch_identifier.clone(),
                             aggregation_parameter.clone(),
                             self.batch_aggregation_ord,
@@ -633,18 +756,18 @@ where
 
                     let mut is_finished = false;
                     let ra_batch_aggregation = BatchAggregation::new(
-                        *self.writer.task.id(),
+                        self.writer.task_id,
                         batch_identifier.clone(),
                         aggregation_parameter.clone(),
                         self.batch_aggregation_ord,
-                        Interval::minimal(*report_aggregation.time())?,
+                        Interval::minimal(*report_aggregation.report_aggregation.time())?,
                         if let Some(output_share) = report_aggregation.is_finished() {
                             is_finished = true;
                             BatchAggregationState::Aggregating {
                                 aggregate_share: Some(output_share.clone().into()),
                                 report_count: 1,
                                 checksum: ReportIdChecksum::for_report_id(
-                                    report_aggregation.report_id(),
+                                    report_aggregation.report_aggregation.report_id(),
                                 ),
                                 aggregation_jobs_created: 0,
                                 aggregation_jobs_terminated: 0,
@@ -664,101 +787,29 @@ where
                         Ok(merged_batch_aggregation) => {
                             if is_finished {
                                 self.writer.task_aggregation_counters.increment_success();
-                                self.writer.update_metrics(|metrics| {
-                                    metrics.report_aggregation_success_counter.add(1, &[]);
-
-                                    // Bucket written reports by the size of their encoded
-                                    // measurement in field elements.
-                                    use VdafInstance::*;
-                                    match self.writer.task.vdaf() {
-                                        Prio3Count => metrics
-                                            .aggregated_report_share_dimension_histogram
-                                            .record(1, &[KeyValue::new("type", "Prio3Count")]),
-
-                                        Prio3Sum { max_measurement } => metrics
-                                            .aggregated_report_share_dimension_histogram
-                                            .record(
-                                                max_measurement
-                                                    .checked_ilog2()
-                                                    .map(|v| v as u64 + 1)
-                                                    .unwrap_or(0),
-                                                &[KeyValue::new("type", "Prio3Sum")],
-                                            ),
-
-                                        Prio3SumVec {
-                                            length,
-                                            max_measurement,
-                                            ..
-                                        } => metrics
-                                            .aggregated_report_share_dimension_histogram
-                                            .record(
-                                                (length
-                                                    * max_measurement
-                                                        .checked_ilog2()
-                                                        .map(|v| v as usize + 1)
-                                                        .unwrap_or(0))
-                                                    as u64,
-                                                &[KeyValue::new("type", "Prio3SumVec")],
-                                            ),
-
-                                        Prio3SumVecField64MultiproofHmacSha256Aes128 {
-                                            length,
-                                            max_measurement,
-                                            ..
-                                        } => metrics
-                                            .aggregated_report_share_dimension_histogram
-                                            .record(
-                                                (length
-                                                    * max_measurement
-                                                        .checked_ilog2()
-                                                        .map(|v| v as usize + 1)
-                                                        .unwrap_or(0))
-                                                    as u64,
-                                                &[KeyValue::new(
-                                                    "type",
-                                                    "Prio3SumVecField64MultiproofHmacSha256Aes128",
-                                                )],
-                                            ),
-
-                                        Prio3Histogram { length, .. } => metrics
-                                            .aggregated_report_share_dimension_histogram
-                                            .record(
-                                                u64::try_from(*length).unwrap_or(u64::MAX),
-                                                &[KeyValue::new("type", "Prio3Histogram")],
-                                            ),
-
-                                        #[cfg(feature = "test-util")]
-                                        Fake { rounds: _ }
-                                        | FakeFailsVerifyInit
-                                        | FakeFailsVerifyStep => metrics
-                                            .aggregated_report_share_dimension_histogram
-                                            .record(0, &[KeyValue::new("type", "Fake")]),
-                                        _ => metrics
-                                            .aggregated_report_share_dimension_histogram
-                                            .record(0, &[KeyValue::new("type", "unknown")]),
-                                    }
-                                });
+                                if let Some(metrics) = &self.writer.metrics {
+                                    metrics.record();
+                                }
                             }
                             *batch_aggregation = merged_batch_aggregation
                         }
                         Err(err) => {
                             warn!(
-                                report_id = %report_aggregation.report_id(),
+                                report_id = %report_aggregation.report_aggregation.report_id(),
                                 ?err,
                                 "Couldn't update batch aggregation",
                             );
-                            self.writer.update_metrics(|metrics| {
+                            if let Some(metrics) = &self.writer.metrics {
                                 metrics
                                     .aggregate_step_failure_counter
                                     .add(1, &[KeyValue::new("type", ACCUMULATE_FAILURE)])
-                            });
+                            }
                             self.writer
                                 .task_aggregation_counters
                                 .increment_with_report_error(ReportError::VdafVerifyError);
-                            *report_aggregation.to_mut() = report_aggregation
-                                .as_ref()
-                                .clone()
-                                .with_failure(ReportError::VdafVerifyError);
+                            report_aggregation
+                                .to_mut()
+                                .set_failure(ReportError::VdafVerifyError);
                         }
                     }
                 }
@@ -778,28 +829,29 @@ where
             report_aggregations,
         } in self.by_aggregation_job.values_mut()
         {
-            if matches!(
-                aggregation_job.state(),
-                AggregationJobState::Finished | AggregationJobState::Abandoned
-            ) {
+            if aggregation_job.state().terminal() {
                 continue;
             }
 
-            if report_aggregations.iter().all(|ra| ra.is_terminal()) {
-                *aggregation_job.to_mut() = aggregation_job
-                    .as_ref()
-                    .clone()
-                    .with_state(AggregationJobState::Finished);
+            if report_aggregations
+                .iter()
+                .all(|ra| ra.report_aggregation.is_terminal())
+            {
+                *aggregation_job.to_mut() =
+                    aggregation_job.with_state(AggregationJobState::Finished {
+                        helper_aggregation_job_id: aggregation_job.dap_id().copied(),
+                    });
             }
         }
     }
 
     /// Update batch aggregation state based on aggregation job state.
     fn update_batch_aggregations_from_aggregation_jobs(&mut self) -> Result<(), Error> {
-        let aggregation_parameter = match self.writer.aggregation_parameter() {
-            Some(aggregation_parameter) => aggregation_parameter,
+        let aggregation_parameter = if let Some(ap) = self.writer.aggregation_parameter() {
+            ap
+        } else {
             // None means there are no aggregation jobs to write, so we can safely short-circuit.
-            None => return Ok(()),
+            return Ok(());
         };
 
         for (batch_identifier, by_aggregation_job_index) in &self.writer.by_batch_identifier_index {
@@ -812,7 +864,7 @@ where
                     (
                         Operation::Put,
                         BatchAggregation::new(
-                            *self.writer.task.id(),
+                            self.writer.task_id,
                             batch_identifier.clone(),
                             aggregation_parameter.clone(),
                             self.batch_aggregation_ord,
@@ -850,14 +902,21 @@ where
     }
 }
 
-#[derive(Clone)]
-pub struct WritableReportAggregation<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>> {
-    report_aggregation: ReportAggregation<SEED_SIZE, A>,
-    output_share: Option<A::OutputShare>,
+/// A report aggregation and possibly an output share.
+///
+/// We do not store individual report output shares in the `report_aggregations` table, preferring
+/// instead to immediately accumulate them into a `batch_aggregations` row. For that reason, the
+/// various representations of report aggregations do not include an output share, and we instead
+/// use this struct to carry those two values around together.
+#[derive(Clone, Debug)]
+pub struct WritableReportAggregation<OutputShare, ReportAggregation> {
+    report_aggregation: ReportAggregation,
+    output_share: Option<OutputShare>,
 }
 
-impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>>
-    WritableReportAggregation<SEED_SIZE, A>
+impl<OS, RA> WritableReportAggregation<OS, RA>
+where
+    RA: ReportAggregationWrite,
 {
     /// Creates a new WritableReportAggregation.
     ///
@@ -865,14 +924,14 @@ impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>>
     ///
     /// Panics if the report aggregation is Finished but no output share is provided, or if the
     /// report aggregation is not Finished but an output share is provided.
-    pub fn new(
-        report_aggregation: ReportAggregation<SEED_SIZE, A>,
+    pub fn new<const SEED_SIZE: usize, A>(
+        report_aggregation: RA,
         output_share: Option<A::OutputShare>,
-    ) -> Self {
-        assert!(
-            output_share.is_some()
-                == matches!(report_aggregation.state(), ReportAggregationState::Finished)
-        );
+    ) -> Self
+    where
+        A: AsyncAggregator<SEED_SIZE, OutputShare = OS>,
+    {
+        assert!(output_share.is_some() == report_aggregation.is_finished());
         Self {
             report_aggregation,
             output_share,
@@ -880,20 +939,82 @@ impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>>
     }
 
     /// Retrieves the report aggregation to be written.
-    pub fn report_aggregation(&self) -> &ReportAggregation<SEED_SIZE, A> {
+    pub fn report_aggregation(&self) -> &RA {
         &self.report_aggregation
+    }
+
+    /// Sets the wrapped `ReportAggregation` to a failure with the provided error.
+    pub fn set_failure(&mut self, report_error: ReportError) {
+        self.report_aggregation = self.report_aggregation.with_failure(report_error)
+    }
+
+    pub fn is_finished(&self) -> Option<&OS> {
+        if self.report_aggregation.is_finished() {
+            self.output_share.as_ref()
+        } else {
+            None
+        }
+    }
+}
+
+/// Abstracts over representations of an aggregation job.
+///
+/// Implemented by [`AggregationJob`] (for updating existing jobs) and [`UnwrittenAggregationJob`]
+/// (for inserting new jobs).
+#[async_trait]
+pub trait AggregationJobWrite<AggregationParam, PartialBatchIdentifier>: Clone + Debug {
+    /// The [`AggregationJobId`] of this job, if one has been assigned.
+    fn dap_id(&self) -> Option<&AggregationJobId>;
+
+    fn aggregation_parameter(&self) -> &AggregationParam;
+
+    fn partial_batch_identifier(&self) -> &PartialBatchIdentifier;
+
+    fn state(&self) -> &AggregationJobState;
+
+    /// Construct a new value identical to this one but with the provided state.
+    fn with_state(&self, state: AggregationJobState) -> Self;
+}
+
+/// [`AggregationJob`] and [`UnwrittenAggregationJob`] are type aliases of [`AggregationJobBase`] so
+/// this impl covers both types.
+#[async_trait]
+impl<const SEED_SIZE: usize, B, A, D>
+    AggregationJobWrite<A::AggregationParam, B::PartialBatchIdentifier>
+    for AggregationJobBase<SEED_SIZE, B, A, D>
+where
+    B: AccumulableBatchMode,
+    A: AsyncAggregator<SEED_SIZE>,
+    D: Copy + Debug + Send + Sync,
+{
+    fn dap_id(&self) -> Option<&AggregationJobId> {
+        self.dap_id()
+    }
+
+    fn aggregation_parameter(&self) -> &A::AggregationParam {
+        self.aggregation_parameter()
+    }
+
+    fn partial_batch_identifier(&self) -> &B::PartialBatchIdentifier {
+        self.partial_batch_identifier()
+    }
+
+    fn state(&self) -> &AggregationJobState {
+        self.state()
+    }
+
+    fn with_state(&self, state: AggregationJobState) -> Self {
+        self.clone().with_state(state)
     }
 }
 
 /// Abstracts over multiple representations of a report aggregation.
 ///
-/// See [`ReportAggregation`] and [`ReportAggregationMetadata`].
+/// Implemented by [`UnwrittenReportAggregation`] (for initial helper writes),
+/// [`ReportAggregationMetadata`] (for initial leader writes) and [`ReportAggregation`] (for
+/// updating existing report aggregations).
 #[async_trait]
-pub trait ReportAggregationUpdate<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>>:
-    Clone + Send + Sync
-{
-    type Borrowed: ReportAggregationUpdate<SEED_SIZE, A>;
-
+pub trait ReportAggregationWrite: Clone + Debug + Send + Sync {
     /// Returns the order of this report aggregation in its aggregation job.
     fn ord(&self) -> u64;
 
@@ -903,69 +1024,54 @@ pub trait ReportAggregationUpdate<const SEED_SIZE: usize, A: AsyncAggregator<SEE
     /// Returns the client timestamp associated with this report aggregation.
     fn time(&self) -> &Time;
 
-    /// Returns whether this report aggregation is (successfully) finished; if so, returns a
-    /// reference to the output share.
-    fn is_finished(&self) -> Option<&A::OutputShare>;
+    /// Returns whether this report aggregation is (successfully) finished.
+    fn is_finished(&self) -> bool;
 
     /// Returns whether this report aggregation is failed.
     fn is_failed(&self) -> bool;
 
     /// Returns a new report aggregation corresponding to this report aggregation updated to have
     /// the "Failed" state, with the given [`ReportError`].
-    fn with_failure(self, report_error: ReportError) -> Self;
+    fn with_failure(&self, report_error: ReportError) -> Self;
 
     /// Returns the last verification response from this report aggregation, if any.
     fn last_verify_resp(&self) -> Option<&VerifyResp>;
 
-    /// Write this report aggregation to the datastore. This must be used only with newly-created
-    /// report aggregations.
-    async fn write_new(&self, tx: &Transaction) -> Result<(), Error>;
-
-    /// Write this report aggregation to the datastore. This must be used only for updates to
-    /// existing report aggregations.
-    async fn write_update(&self, tx: &Transaction) -> Result<(), Error>;
-
-    /// Returns a borrowed `Cow` referring to this report aggregation.
-    fn borrow(&self) -> Cow<'_, Self::Borrowed>;
-
     /// Returns whether this report aggregation is in a terminal state ("Finished" or "Failed").
     fn is_terminal(&self) -> bool {
-        self.is_finished().is_some() || self.is_failed()
+        self.is_finished() || self.is_failed()
     }
 }
 
+/// [`ReportAggregation`] and [`UnwrittenReportAggregation`] are type aliases of
+/// [`ReportAggregationBase`] so this impl covers both types.
 #[async_trait]
-impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>> ReportAggregationUpdate<SEED_SIZE, A>
-    for WritableReportAggregation<SEED_SIZE, A>
+impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>, D: Copy + Debug + Sync + Send>
+    ReportAggregationWrite for ReportAggregationBase<SEED_SIZE, A, D>
 {
-    type Borrowed = Self;
-
     fn ord(&self) -> u64 {
-        self.report_aggregation.ord()
+        self.ord()
     }
 
     fn report_id(&self) -> &ReportId {
-        self.report_aggregation.report_id()
+        self.report_id()
     }
 
     fn time(&self) -> &Time {
-        self.report_aggregation.time()
+        self.time()
     }
 
-    fn is_finished(&self) -> Option<&A::OutputShare> {
-        self.output_share.as_ref()
+    fn is_finished(&self) -> bool {
+        matches!(self.state(), ReportAggregationState::Finished)
     }
 
     fn is_failed(&self) -> bool {
-        matches!(
-            self.report_aggregation.state(),
-            ReportAggregationState::Failed { .. }
-        )
+        matches!(self.state(), ReportAggregationState::Failed { .. })
     }
 
-    fn with_failure(self, report_error: ReportError) -> Self {
+    fn with_failure(&self, report_error: ReportError) -> Self {
         let mut report_aggregation = self
-            .report_aggregation
+            .clone()
             .with_state(ReportAggregationState::Failed { report_error });
 
         // This check effectively checks if we are the Helper. (The Helper will always set
@@ -979,37 +1085,17 @@ impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>> ReportAggregationUpd
             )));
         }
 
-        Self {
-            report_aggregation,
-            output_share: None,
-        }
+        report_aggregation
     }
 
     /// Returns the last verification response from this report aggregation, if any.
     fn last_verify_resp(&self) -> Option<&VerifyResp> {
-        self.report_aggregation.last_verify_resp()
-    }
-
-    async fn write_new(&self, tx: &Transaction) -> Result<(), Error> {
-        tx.put_report_aggregation(&self.report_aggregation).await
-    }
-
-    async fn write_update(&self, tx: &Transaction) -> Result<(), Error> {
-        tx.update_report_aggregation(&self.report_aggregation).await
-    }
-
-    fn borrow(&self) -> Cow<'_, Self::Borrowed> {
-        Cow::Borrowed(self)
+        self.last_verify_resp()
     }
 }
 
 #[async_trait]
-impl<const SEED_SIZE: usize, A> ReportAggregationUpdate<SEED_SIZE, A> for ReportAggregationMetadata
-where
-    A: AsyncAggregator<SEED_SIZE>,
-{
-    type Borrowed = Self;
-
+impl ReportAggregationWrite for ReportAggregationMetadata {
     fn ord(&self) -> u64 {
         self.ord()
     }
@@ -1022,84 +1108,99 @@ where
         self.time()
     }
 
-    fn is_finished(&self) -> Option<&A::OutputShare> {
-        None
+    fn is_finished(&self) -> bool {
+        false
     }
 
     fn is_failed(&self) -> bool {
         matches!(self.state(), ReportAggregationMetadataState::Failed { .. })
     }
 
-    fn with_failure(self, report_error: ReportError) -> Self {
-        self.with_state(ReportAggregationMetadataState::Failed { report_error })
+    fn with_failure(&self, report_error: ReportError) -> Self {
+        self.clone()
+            .with_state(ReportAggregationMetadataState::Failed { report_error })
     }
 
     /// Returns the last verification response from this report aggregation, if any.
     fn last_verify_resp(&self) -> Option<&VerifyResp> {
         None
     }
-
-    async fn write_new(&self, tx: &Transaction) -> Result<(), Error> {
-        tx.put_leader_report_aggregation(self).await
-    }
-
-    async fn write_update(&self, _tx: &Transaction) -> Result<(), Error> {
-        panic!("tried to update an existing report aggregation via ReportAggregationMetadata")
-    }
-
-    fn borrow(&self) -> Cow<'_, Self::Borrowed> {
-        Cow::Borrowed(self)
-    }
 }
 
-#[async_trait]
-impl<const SEED_SIZE: usize, A, RA> ReportAggregationUpdate<SEED_SIZE, A> for Cow<'_, RA>
-where
-    A: AsyncAggregator<SEED_SIZE>,
-    RA: ReportAggregationUpdate<SEED_SIZE, A>,
-{
-    // All methods are implemented as a fallthrough to the implementation in `RA`.
-    type Borrowed = RA::Borrowed;
+/// Metrics for the aggregation job writer.
+#[derive(Clone)]
+pub struct AggregationJobWriterMetrics {
+    pub vdaf_instance: VdafInstance,
+    pub report_aggregation_success_counter: Counter<u64>,
+    pub aggregate_step_failure_counter: Counter<u64>,
+    pub aggregated_report_share_dimension_histogram: Histogram<u64>,
+}
 
-    fn ord(&self) -> u64 {
-        self.as_ref().ord()
-    }
+impl AggregationJobWriterMetrics {
+    fn record(&self) {
+        self.report_aggregation_success_counter.add(1, &[]);
+        // Bucket written reports by the size of their encoded
+        // measurement in field elements.
+        match self.vdaf_instance {
+            VdafInstance::Prio3Count => self
+                .aggregated_report_share_dimension_histogram
+                .record(1, &[KeyValue::new("type", "Prio3Count")]),
 
-    fn report_id(&self) -> &ReportId {
-        self.as_ref().report_id()
-    }
+            VdafInstance::Prio3Sum { max_measurement } => {
+                self.aggregated_report_share_dimension_histogram.record(
+                    max_measurement
+                        .checked_ilog2()
+                        .map(|v| v as u64 + 1)
+                        .unwrap_or(0),
+                    &[KeyValue::new("type", "Prio3Sum")],
+                )
+            }
 
-    fn time(&self) -> &Time {
-        self.as_ref().time()
-    }
+            VdafInstance::Prio3SumVec {
+                length,
+                max_measurement,
+                ..
+            } => self.aggregated_report_share_dimension_histogram.record(
+                (length
+                    * max_measurement
+                        .checked_ilog2()
+                        .map(|v| v as usize + 1)
+                        .unwrap_or(0)) as u64,
+                &[KeyValue::new("type", "Prio3SumVec")],
+            ),
 
-    fn is_finished(&self) -> Option<&A::OutputShare> {
-        self.as_ref().is_finished()
-    }
+            VdafInstance::Prio3SumVecField64MultiproofHmacSha256Aes128 {
+                length,
+                max_measurement,
+                ..
+            } => self.aggregated_report_share_dimension_histogram.record(
+                (length
+                    * max_measurement
+                        .checked_ilog2()
+                        .map(|v| v as usize + 1)
+                        .unwrap_or(0)) as u64,
+                &[KeyValue::new(
+                    "type",
+                    "Prio3SumVecField64MultiproofHmacSha256Aes128",
+                )],
+            ),
 
-    fn is_failed(&self) -> bool {
-        self.as_ref().is_failed()
-    }
+            VdafInstance::Prio3Histogram { length, .. } => {
+                self.aggregated_report_share_dimension_histogram.record(
+                    u64::try_from(length).unwrap_or(u64::MAX),
+                    &[KeyValue::new("type", "Prio3Histogram")],
+                )
+            }
 
-    fn with_failure(self, report_error: ReportError) -> Self {
-        // Since `with_failure` consumes the caller, we must own the CoW.
-        Self::Owned(self.into_owned().with_failure(report_error))
-    }
-
-    /// Returns the last verification response from this report aggregation, if any.
-    fn last_verify_resp(&self) -> Option<&VerifyResp> {
-        self.as_ref().last_verify_resp()
-    }
-
-    async fn write_new(&self, tx: &Transaction) -> Result<(), Error> {
-        self.as_ref().write_new(tx).await
-    }
-
-    async fn write_update(&self, tx: &Transaction) -> Result<(), Error> {
-        self.as_ref().write_update(tx).await
-    }
-
-    fn borrow(&self) -> Cow<'_, RA::Borrowed> {
-        self.as_ref().borrow()
+            #[cfg(feature = "test-util")]
+            VdafInstance::Fake { rounds: _ }
+            | VdafInstance::FakeFailsVerifyInit
+            | VdafInstance::FakeFailsVerifyStep => self
+                .aggregated_report_share_dimension_histogram
+                .record(0, &[KeyValue::new("type", "Fake")]),
+            _ => self
+                .aggregated_report_share_dimension_histogram
+                .record(0, &[KeyValue::new("type", "unknown")]),
+        }
     }
 }

@@ -1,6 +1,6 @@
 use std::{
     cmp::{max, min},
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::Arc,
     time::Duration,
 };
@@ -14,8 +14,8 @@ use janus_aggregator_core::{
     datastore::{
         self, Datastore,
         models::{
-            AggregationJob, AggregationJobState, ReportAggregationMetadata,
-            ReportAggregationMetadataState, UnaggregatedReport,
+            AggregationJobState, ReportAggregationMetadata, ReportAggregationMetadataState,
+            UnaggregatedReport, UnwrittenAggregationJob,
         },
         task_counters::TaskAggregationCounter,
     },
@@ -40,17 +40,16 @@ use prio::{
     flp::gadgets::{Mul, ParallelSum},
     vdaf::prio3::{Prio3, Prio3Count, Prio3Histogram, Prio3Sum, Prio3SumVec},
 };
-use rand::{RngExt, random, rng};
-use tokio::{
-    time::{self, Instant, MissedTickBehavior, sleep_until},
-    try_join,
-};
+use rand::{RngExt, rng};
+use tokio::time::{self, Instant, MissedTickBehavior, sleep_until};
 use tokio_util::task::TaskTracker;
 use tracing::{debug, error, info};
 
 use crate::{
     aggregator::{
-        aggregation_job_writer::{AggregationJobWriter, InitialWrite},
+        aggregation_job_writer::{
+            AggregationJobWriter, LeaderInitialWrite, WritableReportAggregation,
+        },
         batch_creator::BatchCreator,
     },
     binary_utils::Stopper,
@@ -510,7 +509,8 @@ impl AggregationJobCreator {
             .datastore
             .run_tx("aggregation_job_creator_time_no_param", |tx| {
                 let this = Arc::clone(&self);
-                let task = task.clone();
+                let task_id = *task.id();
+                let time_precision = *task.time_precision();
                 let vdaf = vdaf.clone();
                 let batch_aggregation_shard_count = self.batch_aggregation_shard_count;
                 let aggregation_job_creation_report_window =
@@ -520,7 +520,7 @@ impl AggregationJobCreator {
                     // Find some unaggregated client reports.
                     let mut reports = tx
                         .get_unaggregated_client_reports_for_task(
-                            task.id(),
+                            &task_id,
                             aggregation_job_creation_report_window,
                         )
                         .await?;
@@ -531,14 +531,17 @@ impl AggregationJobCreator {
                     // minimal number of batches by generating as many aggregation jobs in the
                     // allowed size range as possible for each batch before considering using
                     // reports from the next batch.
-                    let mut aggregation_job_writer =
-                        AggregationJobWriter::<SEED_SIZE, _, _, InitialWrite, _>::new(
-                            Arc::new(task.clone()),
-                            batch_aggregation_shard_count,
-                            None,
-                            TaskAggregationCounter::default(),
-                        );
-                    let mut report_ids_to_scrub = HashSet::new();
+                    let mut aggregation_job_writer = AggregationJobWriter::<
+                        SEED_SIZE,
+                        TimeInterval,
+                        A,
+                        LeaderInitialWrite,
+                    >::new(
+                        task_id,
+                        batch_aggregation_shard_count,
+                        None,
+                        TaskAggregationCounter::default(),
+                    );
                     let mut outstanding_reports = Vec::new();
                     let mut any_normal_size_agg_job = false;
                     {
@@ -595,7 +598,7 @@ impl AggregationJobCreator {
                                 if tx
                                     .clock()
                                     .now()
-                                    .is_before(&aggressive_aggregation_time, task.time_precision())
+                                    .is_before(&aggressive_aggregation_time, &time_precision)
                                 {
                                     // Report is not old enough to merit a below-minimum size
                                     // aggregation job.
@@ -613,10 +616,8 @@ impl AggregationJobCreator {
                                 )
                                 .collect();
 
-                            let aggregation_job_id = random();
                             debug!(
-                                task_id = %task.id(),
-                                %aggregation_job_id,
+                                task_id = %task_id,
                                 report_count = %agg_job_reports.len(),
                                 "Creating aggregation job"
                             );
@@ -627,13 +628,12 @@ impl AggregationJobCreator {
                                 .fold(Interval::EMPTY, |left, right| {
                                     left.merged_with(right).unwrap()
                                 });
-                            let aggregation_job = AggregationJob::<SEED_SIZE, TimeInterval, A>::new(
-                                *task.id(),
-                                aggregation_job_id,
+                            let aggregation_job = UnwrittenAggregationJob::new(
+                                task_id,
                                 (),
                                 (),
                                 client_timestamp_interval,
-                                AggregationJobState::Active,
+                                AggregationJobState::LeaderInit,
                                 AggregationJobStep::from(0),
                             );
 
@@ -641,41 +641,37 @@ impl AggregationJobCreator {
                                 .iter()
                                 .enumerate()
                                 .map(|(ord, report)| {
-                                    Ok(ReportAggregationMetadata::new(
-                                        *task.id(),
-                                        aggregation_job_id,
-                                        *report.report_id(),
-                                        *report.client_timestamp(),
-                                        ord.try_into()?,
-                                        ReportAggregationMetadataState::Init,
+                                    Ok(WritableReportAggregation::new::<SEED_SIZE, A>(
+                                        ReportAggregationMetadata::new(
+                                            task_id,
+                                            *report.report_id(),
+                                            *report.client_timestamp(),
+                                            ord.try_into()?,
+                                            ReportAggregationMetadataState::Init,
+                                        ),
+                                        None,
                                     ))
                                 })
                                 .collect::<Result<Vec<_>, datastore::Error>>()?;
-                            report_ids_to_scrub
-                                .extend(agg_job_reports.iter().map(UnaggregatedReport::report_id));
 
                             this.aggregation_job_size_histogram.record(
                                 u64::try_from(report_aggregations.len()).unwrap_or(u64::MAX),
                                 &[],
                             );
+
                             aggregation_job_writer.put(aggregation_job, report_aggregations)?;
                         }
                     }
 
                     // Write the aggregation jobs and report aggregations we created.
-                    aggregation_job_writer.write(tx, Arc::new(vdaf)).await?;
-                    // Report scrubbing must wait until after report aggregations have been created,
-                    // because they have a write-after-read antidependency on the report shares.
-                    try_join!(
-                        try_join_all(
-                            report_ids_to_scrub
-                                .iter()
-                                .map(|report_id| tx.scrub_client_report(task.id(), report_id))
-                        ),
-                        try_join_all(outstanding_reports.iter().map(|report| {
-                            tx.mark_report_unaggregated(task.id(), report.report_id())
-                        })),
-                    )?;
+                    aggregation_job_writer.write(&vdaf, tx).await?;
+
+                    try_join_all(
+                        outstanding_reports.iter().map(|report| {
+                            tx.mark_report_unaggregated(&task_id, report.report_id())
+                        }),
+                    )
+                    .await?;
 
                     Ok(any_normal_size_agg_job)
                 })
@@ -697,20 +693,18 @@ impl AggregationJobCreator {
     where
         A: AsyncAggregator<SEED_SIZE> + VdafHasAggregationParameter,
     {
-        let max_aggregation_job_size = self.max_aggregation_job_size;
-
         Ok(self
             .datastore
             .run_tx("aggregation_job_creator_time_with_param", |tx| {
                 let (
                     this,
-                    task,
+                    task_id,
                     vdaf,
                     aggregation_job_creation_report_window,
                     batch_aggregation_shard_count,
                 ) = (
                     Arc::clone(&self),
-                    task.clone(),
+                    *task.id(),
                     vdaf.clone(),
                     self.aggregation_job_creation_report_window,
                     self.batch_aggregation_shard_count,
@@ -720,7 +714,7 @@ impl AggregationJobCreator {
                     // been aggregated yet, and group them by their batch.
                     let result_map = tx
                         .get_unaggregated_client_report_ids_by_collect_for_task::<SEED_SIZE, A>(
-                            task.id(),
+                            &task_id,
                             aggregation_job_creation_report_window,
                         )
                         .await?
@@ -730,23 +724,26 @@ impl AggregationJobCreator {
                     let mut writers_are_empty = false;
                     // Generate aggregation jobs and report aggregations.
                     for (aggregation_param, report_ids_and_times) in result_map {
-                        let mut aggregation_job_writer =
-                            AggregationJobWriter::<SEED_SIZE, _, _, InitialWrite, _>::new(
-                                Arc::new(task.clone()),
-                                batch_aggregation_shard_count,
-                                None,
-                                TaskAggregationCounter::default(),
-                            );
-                        for agg_job_reports in report_ids_and_times.chunks(max_aggregation_job_size)
+                        let mut aggregation_job_writer = AggregationJobWriter::<
+                            SEED_SIZE,
+                            TimeInterval,
+                            A,
+                            LeaderInitialWrite,
+                        >::new(
+                            task_id,
+                            batch_aggregation_shard_count,
+                            None,
+                            TaskAggregationCounter::default(),
+                        );
+                        for agg_job_reports in
+                            report_ids_and_times.chunks(this.max_aggregation_job_size)
                         {
                             if agg_job_reports.len() < this.min_aggregation_job_size {
                                 continue;
                             }
 
-                            let aggregation_job_id = random();
                             debug!(
-                                task_id = %task.id(),
-                                %aggregation_job_id,
+                                task_id = %task_id,
                                 report_count = %agg_job_reports.len(),
                                 "Creating aggregation job"
                             );
@@ -758,26 +755,27 @@ impl AggregationJobCreator {
                                     left.merged_with(right).unwrap()
                                 });
 
-                            let aggregation_job = AggregationJob::<SEED_SIZE, TimeInterval, A>::new(
-                                *task.id(),
-                                aggregation_job_id,
+                            let aggregation_job = UnwrittenAggregationJob::new(
+                                task_id,
                                 aggregation_param.clone(),
                                 (),
                                 client_timestamp_interval,
-                                AggregationJobState::Active,
+                                AggregationJobState::LeaderInit,
                                 AggregationJobStep::from(0),
                             );
                             let report_aggregations: Vec<_> = agg_job_reports
                                 .iter()
                                 .enumerate()
                                 .map(|(ord, report)| {
-                                    Ok(ReportAggregationMetadata::new(
-                                        *task.id(),
-                                        aggregation_job_id,
-                                        *report.report_id(),
-                                        *report.client_timestamp(),
-                                        ord.try_into()?,
-                                        ReportAggregationMetadataState::Init,
+                                    Ok(WritableReportAggregation::new::<SEED_SIZE, A>(
+                                        ReportAggregationMetadata::new(
+                                            task_id,
+                                            *report.report_id(),
+                                            *report.client_timestamp(),
+                                            ord.try_into()?,
+                                            ReportAggregationMetadataState::Init,
+                                        ),
+                                        None,
                                     ))
                                 })
                                 .collect::<Result<_, datastore::Error>>()?;
@@ -789,10 +787,8 @@ impl AggregationJobCreator {
                         }
 
                         // Write the aggregation jobs and report aggregations we created
-                        aggregation_job_writer
-                            .write(tx, Arc::new(vdaf.clone()))
-                            .await?;
-                        writers_are_empty = writers_are_empty && aggregation_job_writer.is_empty();
+                        let written_jobs = aggregation_job_writer.write(&vdaf, tx).await?;
+                        writers_are_empty = writers_are_empty && written_jobs.is_empty();
                     }
                     Ok(!writers_are_empty)
                 })
@@ -814,7 +810,7 @@ impl AggregationJobCreator {
             .datastore
             .run_tx("aggregation_job_creator_fixed_no_param", |tx| {
                 let this = Arc::clone(&self);
-                let task = task.clone();
+                let task_id = *task.id();
                 let vdaf = vdaf.clone();
                 let batch_aggregation_shard_count = self.batch_aggregation_shard_count;
                 let aggregation_job_creation_report_window =
@@ -824,13 +820,13 @@ impl AggregationJobCreator {
                     // Find unaggregated client reports.
                     let unaggregated_reports = tx
                         .get_unaggregated_client_reports_for_task(
-                            task.id(),
+                            &task_id,
                             aggregation_job_creation_report_window,
                         )
                         .await?;
 
-                    let mut aggregation_job_writer = AggregationJobWriter::new(
-                        Arc::new(task.clone()),
+                    let aggregation_job_writer = AggregationJobWriter::new(
+                        task_id,
                         batch_aggregation_shard_count,
                         None,
                         TaskAggregationCounter::default(),
@@ -838,19 +834,19 @@ impl AggregationJobCreator {
                     let mut batch_creator = BatchCreator::new(
                         this.min_aggregation_job_size,
                         this.max_aggregation_job_size,
-                        *task.id(),
+                        task_id,
                         task_min_batch_size,
                         task_batch_time_window_size,
-                        &mut aggregation_job_writer,
+                        aggregation_job_writer,
                         this.aggregation_job_size_histogram.clone(),
                     );
 
                     for report in unaggregated_reports {
                         batch_creator.add_report(tx, report).await?;
                     }
-                    batch_creator.finish(tx, Arc::new(vdaf)).await?;
+                    let written_jobs = batch_creator.finish(tx, &vdaf).await?;
 
-                    Ok(!aggregation_job_writer.is_empty())
+                    Ok(written_jobs != 0)
                 })
             })
             .await?)
@@ -860,7 +856,6 @@ impl AggregationJobCreator {
 #[cfg(test)]
 mod tests {
     use std::{
-        any::TypeId,
         collections::{HashMap, HashSet},
         iter,
         sync::Arc,
@@ -874,9 +869,9 @@ mod tests {
         datastore::{
             Transaction,
             models::{
-                AggregationJob, AggregationJobState, BatchAggregation, BatchAggregationState,
-                CollectionJob, CollectionJobState, LeaderStoredReport, ReportAggregation,
-                ReportAggregationState, merge_batch_aggregations_by_batch,
+                AggregationJob, BatchAggregation, BatchAggregationState, CollectionJob,
+                CollectionJobState, LeaderStoredReport, ReportAggregation, ReportAggregationState,
+                merge_batch_aggregations_by_batch,
             },
             test_util::ephemeral_datastore,
         },
@@ -924,17 +919,15 @@ mod tests {
 
         let time_precision = TimePrecision::from_seconds(30);
         let report_time = clock.now().to_time(&time_precision);
-        let leader_task = Arc::new(
-            TaskBuilder::new(
-                TaskBatchMode::TimeInterval,
-                AggregationMode::Synchronous,
-                VdafInstance::Prio3Count,
-            )
-            .with_time_precision(time_precision)
-            .build()
-            .leader_view()
-            .unwrap(),
-        );
+        let leader_task = TaskBuilder::new(
+            TaskBatchMode::TimeInterval,
+            AggregationMode::Synchronous,
+            VdafInstance::Prio3Count,
+        )
+        .with_time_precision(time_precision)
+        .build()
+        .leader_view()
+        .unwrap();
         let batch_identifier = TimeInterval::to_batch_identifier(&(), &report_time).unwrap();
         let vdaf = Prio3::new_count(2).unwrap();
         let helper_hpke_keypair = HpkeKeypair::test();
@@ -1777,7 +1770,7 @@ mod tests {
         let mut seen_report_ids = HashSet::new();
         for (agg_job, report_aggs) in &agg_jobs {
             // Job immediately finished since all reports are in a closed batch.
-            assert_eq!(agg_job.state(), &AggregationJobState::Finished);
+            assert!(agg_job.state().finished());
 
             // Jobs are created in step 0.
             assert_eq!(agg_job.step(), AggregationJobStep::from(0));
@@ -3167,9 +3160,8 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(agg_jobs.len(), quiescent_check_agg_jobs.len());
-        agg_jobs.sort_by_key(|(agg_job, _)| *agg_job.id());
-        quiescent_check_agg_jobs.sort_by_key(|(agg_job, _)| *agg_job.id());
+        agg_jobs.sort_by_key(|(agg_job, _)| agg_job.datastore_id());
+        quiescent_check_agg_jobs.sort_by_key(|(agg_job, _)| agg_job.datastore_id());
         assert_eq!(agg_jobs, quiescent_check_agg_jobs);
     }
 
@@ -3207,13 +3199,13 @@ mod tests {
                     .unwrap()
                     .into_iter()
                     .map(|agg_job: AggregationJob<SEED_SIZE, B, A>| async {
-                        let agg_job_id = *agg_job.id();
+                        let agg_job_id = agg_job.datastore_id();
                         let report_aggs = tx
                             .get_report_aggregations_for_aggregation_job(
                                 vdaf,
                                 &Role::Leader,
                                 task_id,
-                                &agg_job_id,
+                                agg_job_id,
                             )
                             .await
                             .unwrap();
@@ -3253,33 +3245,13 @@ mod tests {
                 })
             })
             .collect();
-        if is_unit_type::<A::AggregationParam>() {
-            for (_, report_id) in &all_seen_report_ids {
-                tx.verify_client_report_scrubbed(task_id, report_id).await;
-            }
-        }
-
-        // Verify that reports aggregated with a non-unit aggregation parameter do not get scrubbed.
-        // We check that a report is scrubbed by reading the report, since reading a report will
-        // fail if the report is scrubbed.
-        if !is_unit_type::<A::AggregationParam>() {
-            for (report_id, agg_param) in want_ra_states.keys() {
-                if all_seen_report_ids.contains(&(agg_param.clone(), report_id)) {
-                    continue;
-                }
-                tx.get_client_report(vdaf, task_id, report_id)
-                    .await
-                    .unwrap();
-            }
+        for (_, report_id) in &all_seen_report_ids {
+            tx.verify_client_report_scrubbed(task_id, report_id).await;
         }
 
         (
             agg_jobs_and_report_ids,
             merge_batch_aggregations_by_batch(batch_aggregations),
         )
-    }
-
-    fn is_unit_type<T: 'static>() -> bool {
-        TypeId::of::<T>() == TypeId::of::<()>()
     }
 }

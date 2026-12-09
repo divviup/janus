@@ -6,7 +6,7 @@ use axum::{
     extract::{FromRequestParts, Path, State as AxumState},
     middleware,
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
@@ -25,8 +25,10 @@ use janus_core::{
     Runtime,
     auth_tokens::{AuthenticationToken, DAP_AUTH_HEADER},
     http::{
-        aggregate_share_location, check_content_type, collection_job_location, extract_bearer_token,
+        aggregate_share_location, aggregation_job_location, check_content_type,
+        collection_job_location, extract_bearer_token,
     },
+    retries::aggregation_job_step_from_query,
     taskprov::TASKPROV_HEADER,
 };
 use janus_messages::{
@@ -38,7 +40,6 @@ use janus_messages::{
 };
 use opentelemetry::metrics::Meter;
 use prio::codec::{CodecError, Encode};
-use querystring::querify;
 use serde::{Deserialize, Serialize};
 use tower::ServiceBuilder;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -52,7 +53,7 @@ use super::{
 use crate::aggregator::{AggregationJobContinueResult, problem_details::ProblemDocument};
 
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 /// Default retry-after for rate limiting responses.
 const RATE_LIMIT_RETRY_AFTER: StdDuration = StdDuration::from_secs(30);
@@ -119,7 +120,7 @@ impl Error {
                     StatusCode::GONE,
                 )
                 .with_task_id(task_id)
-                .with_aggregation_job_id(aggregation_job_id)
+                .with_aggregation_job_id(aggregation_job_id.as_ref())
                 .into_response()
             }
             Error::DeletedAggregationJob(task_id, aggregation_job_id) => {
@@ -129,7 +130,7 @@ impl Error {
                     StatusCode::GONE,
                 )
                 .with_task_id(task_id)
-                .with_aggregation_job_id(aggregation_job_id)
+                .with_aggregation_job_id(Some(aggregation_job_id))
                 .into_response()
             }
             Error::DeletedCollectionJob(task_id, collection_job_id) => {
@@ -345,15 +346,12 @@ impl EmptyBody {
     /// Return an EmptyBody with the location set to the relative path to the
     /// aggregation job for the task.
     fn for_aggregation_job(
-        task_id: &TaskId,
-        aggregation_job_id: &AggregationJobId,
-        step: u16,
+        task_id: TaskId,
+        aggregation_job_id: AggregationJobId,
+        step: AggregationJobStep,
     ) -> Self {
         Self {
-            location: (
-                http::header::LOCATION,
-                format!("/tasks/{task_id}/aggregation_jobs/{aggregation_job_id}?step={step}"),
-            ),
+            location: aggregation_job_location(task_id, aggregation_job_id, step),
         }
     }
 
@@ -379,6 +377,7 @@ impl IntoResponse for EmptyBody {
     }
 }
 
+pub(crate) static AGGREGATION_JOB_CREATION_ROUTE: &str = "/tasks/{task_id}/aggregation_jobs";
 pub(crate) static AGGREGATION_JOB_ROUTE: &str =
     "/tasks/{task_id}/aggregation_jobs/{aggregation_job_id}";
 pub(crate) static AGGREGATE_SHARE_CREATION_ROUTE: &str = "/tasks/{task_id}/aggregate_shares";
@@ -587,13 +586,17 @@ impl<'a> AggregatorHandlerBuilder<'a> {
 
         // Build aggregation job routes, optionally with LIFO queue middleware for
         // back-pressure and load-shedding on helpers.
-        let aggregation_job_routes = axum::Router::new().route(
-            AGGREGATION_JOB_ROUTE,
-            put(aggregation_jobs_put)
-                .post(aggregation_jobs_post)
-                .get(aggregation_jobs_get)
-                .delete(aggregation_jobs_delete),
-        );
+        let aggregation_job_routes = axum::Router::new()
+            .route(
+                AGGREGATION_JOB_CREATION_ROUTE,
+                post(aggregation_jobs_post_new),
+            )
+            .route(
+                AGGREGATION_JOB_ROUTE,
+                post(aggregation_jobs_post)
+                    .get(aggregation_jobs_get)
+                    .delete(aggregation_jobs_delete),
+            );
         let aggregation_job_routes = if let Some(queue) = helper_queue {
             aggregation_job_routes.layer(middleware::from_fn_with_state(
                 queue,
@@ -776,40 +779,50 @@ async fn upload_post(
     Ok(response)
 }
 
-/// Axum handler for the "/tasks/.../aggregation_jobs/..." PUT endpoint.
-async fn aggregation_jobs_put(
+/// Axum handler for the "/tasks/.../aggregation_jobs" POST endpoint.
+///
+/// This is used to create new aggregation jobs.
+async fn aggregation_jobs_post_new(
     headers: HeaderMap,
-    path: AggregationJobPath,
+    Path(task_id): Path<String>,
     AxumState(aggregator): AxumState<Arc<Aggregator>>,
     body: Bytes,
 ) -> Result<Response, Error> {
     validate_content_type_headers::<AggregationJobInitializeReq>(&headers)?;
 
-    let task_id = path.task_id;
-    let aggregation_job_id = path.aggregation_job_id;
+    let task_id = task_id
+        .parse()
+        .map_err(|_| Error::BadRequest("invalid TaskId".into()))?;
+
     let auth_token = parse_auth_token_from_headers(&task_id, &headers)?;
     let taskprov_task_config = parse_taskprov_header_from_headers(&aggregator, &task_id, &headers)?;
-    let response = aggregator
-        .create_aggregation_job(
-            &task_id,
-            &aggregation_job_id,
-            &body,
-            auth_token,
-            taskprov_task_config.as_ref(),
-        )
+    let (aggregation_job_id, response_bytes) = aggregator
+        .create_aggregation_job(&task_id, &body, auth_token, taskprov_task_config.as_ref())
         .await?;
 
-    match response {
-        Some(response) => Ok(EncodedBody::new(response, AggregationJobResp::MEDIA_TYPE)
-            .with_status(StatusCode::CREATED)
-            .into_response()),
+    let resp = match response_bytes {
+        Some(response_bytes) => (
+            StatusCode::OK,
+            [
+                (CONTENT_TYPE, AggregationJobResp::MEDIA_TYPE.to_owned()),
+                aggregation_job_location(task_id, aggregation_job_id, AggregationJobStep::from(0)),
+            ],
+            response_bytes,
+        )
+            .into_response(),
+
         None => {
-            Ok(EmptyBody::for_aggregation_job(&task_id, &aggregation_job_id, 0).into_response())
+            EmptyBody::for_aggregation_job(task_id, aggregation_job_id, AggregationJobStep::from(0))
+                .into_response()
         }
-    }
+    };
+
+    Ok(resp)
 }
 
 /// Axum handler for the "/tasks/.../aggregation_jobs/..." POST endpoint.
+///
+/// This is used to step aggregation jobs.
 async fn aggregation_jobs_post(
     headers: HeaderMap,
     path: AggregationJobPath,
@@ -818,33 +831,32 @@ async fn aggregation_jobs_post(
 ) -> Result<Response, Error> {
     validate_content_type_headers::<AggregationJobContinueReq>(&headers)?;
 
-    let task_id = path.task_id;
-    let aggregation_job_id = path.aggregation_job_id;
-    let auth_token = parse_auth_token_from_headers(&task_id, &headers)?;
-    let taskprov_task_config = parse_taskprov_header_from_headers(&aggregator, &task_id, &headers)?;
+    let auth_token = parse_auth_token_from_headers(&path.task_id, &headers)?;
+    let taskprov_task_config =
+        parse_taskprov_header_from_headers(&aggregator, &path.task_id, &headers)?;
     let response = aggregator
         .continue_aggregation_job(
-            &task_id,
-            &aggregation_job_id,
+            &path.task_id,
+            &path.aggregation_job_id,
             &body,
             auth_token,
             taskprov_task_config.as_ref(),
         )
         .await?;
 
-    match response {
+    let resp = match response {
         AggregationJobContinueResult::Sync(resp) => {
-            Ok(EncodedBody::new(resp, AggregationJobResp::MEDIA_TYPE)
+            EncodedBody::new(resp, AggregationJobResp::MEDIA_TYPE)
                 .with_status(StatusCode::ACCEPTED)
-                .into_response())
+                .into_response()
         }
         AggregationJobContinueResult::Async(step) => {
-            Ok(
-                EmptyBody::for_aggregation_job(&task_id, &aggregation_job_id, step.into())
-                    .into_response(),
-            )
+            EmptyBody::for_aggregation_job(path.task_id, path.aggregation_job_id, step)
+                .into_response()
         }
-    }
+    };
+
+    Ok(resp)
 }
 
 /// Axum handler for the "/tasks/.../aggregation_jobs/..." GET endpoint.
@@ -854,32 +866,32 @@ async fn aggregation_jobs_get(
     axum::extract::RawQuery(query): axum::extract::RawQuery,
     AxumState(aggregator): AxumState<Arc<Aggregator>>,
 ) -> Result<Response, Error> {
-    let task_id = path.task_id;
-    let aggregation_job_id = path.aggregation_job_id;
-    let auth_token = parse_auth_token_from_headers(&task_id, &headers)?;
-    let taskprov_task_config = parse_taskprov_header_from_headers(&aggregator, &task_id, &headers)?;
-    let step = parse_step_from_query(query.as_deref())?
-        .ok_or_else(|| Error::BadRequest("missing step query parameter".into()))?;
+    let auth_token = parse_auth_token_from_headers(&path.task_id, &headers)?;
+    let taskprov_task_config =
+        parse_taskprov_header_from_headers(&aggregator, &path.task_id, &headers)?;
+    let query = query
+        .ok_or_else(|| Error::BadRequest("aggregation job request path missing query".into()))?;
+    let step = aggregation_job_step_from_query(&query).map_err(|e| Error::BadRequest(e.into()))?;
 
     let response = aggregator
         .get_aggregation_job(
-            &task_id,
-            &aggregation_job_id,
+            &path.task_id,
+            &path.aggregation_job_id,
             auth_token,
             taskprov_task_config.as_ref(),
             step,
         )
         .await?;
 
-    match response {
-        Some(response) => Ok(EncodedBody::new(response, AggregationJobResp::MEDIA_TYPE)
+    let resp = match response {
+        Some(response) => EncodedBody::new(response, AggregationJobResp::MEDIA_TYPE)
             .with_status(StatusCode::OK)
-            .into_response()),
-        None => Ok(
-            EmptyBody::for_aggregation_job(&task_id, &aggregation_job_id, step.into())
-                .into_response(),
-        ),
-    }
+            .into_response(),
+        None => EmptyBody::for_aggregation_job(path.task_id, path.aggregation_job_id, step)
+            .into_response(),
+    };
+
+    Ok(resp)
 }
 
 /// Axum handler for the "/tasks/.../aggregation_jobs/..." DELETE endpoint.
@@ -888,15 +900,14 @@ async fn aggregation_jobs_delete(
     path: AggregationJobPath,
     AxumState(aggregator): AxumState<Arc<Aggregator>>,
 ) -> Result<StatusCode, Error> {
-    let task_id = path.task_id;
-    let aggregation_job_id = path.aggregation_job_id;
-    let auth_token = parse_auth_token_from_headers(&task_id, &headers)?;
-    let taskprov_task_config = parse_taskprov_header_from_headers(&aggregator, &task_id, &headers)?;
+    let auth_token = parse_auth_token_from_headers(&path.task_id, &headers)?;
+    let taskprov_task_config =
+        parse_taskprov_header_from_headers(&aggregator, &path.task_id, &headers)?;
 
     aggregator
         .delete_aggregation_job(
-            &task_id,
-            &aggregation_job_id,
+            &path.task_id,
+            &path.aggregation_job_id,
             auth_token,
             taskprov_task_config.as_ref(),
         )
@@ -934,7 +945,6 @@ async fn collection_jobs_post(
             .into_response(),
         None => EmptyBody::for_collection_job(task_id, collection_job_id).into_response(),
     };
-
     Ok(resp)
 }
 
@@ -1132,21 +1142,6 @@ fn parse_taskprov_header_from_headers(
     Ok(Some(
         TaskConfiguration::get_decoded(&task_config_encoded).map_err(Error::MessageDecode)?,
     ))
-}
-
-/// Gets the [`AggregationJobStep`] from a raw query string.
-fn parse_step_from_query(query: Option<&str>) -> Result<Option<AggregationJobStep>, Error> {
-    const STEP_KEY: &str = "step";
-    let query = match query {
-        Some(q) => q,
-        None => return Ok(None),
-    };
-    querify(query)
-        .into_iter()
-        .find(|(key, _)| *key == STEP_KEY)
-        .map(|(_, val)| val.parse::<u16>().map(AggregationJobStep::from))
-        .transpose()
-        .map_err(|err| Error::BadRequest(format!("couldn't parse step: {err}").into()))
 }
 
 #[cfg(feature = "test-util")]

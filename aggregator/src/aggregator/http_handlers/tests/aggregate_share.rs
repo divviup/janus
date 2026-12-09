@@ -83,11 +83,11 @@ impl AggregateShareTestCase {
 
     pub(super) async fn get_aggregate_share(
         &self,
-        aggregate_share_id: &AggregateShareId,
+        aggregate_share_id: AggregateShareId,
     ) -> http::Response<Body> {
         let req = Request::get(
             self.task
-                .aggregate_share_uri(*aggregate_share_id)
+                .aggregate_share_uri(aggregate_share_id)
                 .unwrap()
                 .path(),
         )
@@ -99,11 +99,11 @@ impl AggregateShareTestCase {
 
     pub(super) async fn delete_aggregate_share(
         &self,
-        aggregate_share_id: &AggregateShareId,
+        aggregate_share_id: AggregateShareId,
     ) -> http::Response<Body> {
         let req = Request::delete(
             self.task
-                .aggregate_share_uri(*aggregate_share_id)
+                .aggregate_share_uri(aggregate_share_id)
                 .unwrap()
                 .path(),
         )
@@ -405,10 +405,10 @@ async fn aggregate_share_request_to_leader() {
     );
 }
 
-/// Parse task ID and aggregate share ID out of response location header.
+/// Parse aggregate share ID out of response location header.
 ///
 /// Panics if header is missing from response or value is malformed.
-pub(super) fn ids_from_aggregate_share_response(
+pub(super) fn aggregate_share_id_from_response(
     task_id: TaskId,
     response: &http::Response<Body>,
 ) -> AggregateShareId {
@@ -1026,12 +1026,12 @@ async fn aggregate_share_request_idempotence() {
     // First request with aggregate_share_id_1 should succeed
     let response = test_case.post_aggregate_share_request(&request).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let aggregate_share_id_1 = ids_from_aggregate_share_response(*test_case.task.id(), &response);
+    let aggregate_share_id_1 = aggregate_share_id_from_response(*test_case.task.id(), &response);
 
     // Second request with same parameters should succeed because POST is idempotent
     let response = test_case.post_aggregate_share_request(&request).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let aggregate_share_id_2 = ids_from_aggregate_share_response(*test_case.task.id(), &response);
+    let aggregate_share_id_2 = aggregate_share_id_from_response(*test_case.task.id(), &response);
     assert_eq!(aggregate_share_id_1, aggregate_share_id_2);
 }
 
@@ -1062,14 +1062,14 @@ async fn aggregate_share_request_get_poll_after_post() {
     // works.
     let response = test_case.post_aggregate_share_request(&request).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let aggregate_share_id = ids_from_aggregate_share_response(*test_case.task.id(), &response);
+    let aggregate_share_id = aggregate_share_id_from_response(*test_case.task.id(), &response);
 
     // Try to GET the first ID again. It should be OK.
-    let response = test_case.get_aggregate_share(&aggregate_share_id).await;
+    let response = test_case.get_aggregate_share(aggregate_share_id).await;
     assert_eq!(response.status(), StatusCode::OK);
 
     // Ensure it's idempotent.
-    let mut response = test_case.get_aggregate_share(&aggregate_share_id).await;
+    let mut response = test_case.get_aggregate_share(aggregate_share_id).await;
     assert_eq!(response.status(), StatusCode::OK);
 
     assert_eq!(
@@ -1082,7 +1082,7 @@ async fn aggregate_share_request_get_poll_after_post() {
         .unwrap();
 
     // We should be able to delete it
-    let response = test_case.delete_aggregate_share(&aggregate_share_id).await;
+    let response = test_case.delete_aggregate_share(aggregate_share_id).await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }
 
@@ -1114,9 +1114,9 @@ async fn aggregate_share_request_get_poll_after_post_leader_selected() {
     // POST binds the forwarded CollectionJobReq; poll (GET) reuses the stored copy.
     let response = test_case.post_aggregate_share_request(&request).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let aggregate_share_id = ids_from_aggregate_share_response(*test_case.task.id(), &response);
+    let aggregate_share_id = aggregate_share_id_from_response(*test_case.task.id(), &response);
 
-    let mut response = test_case.get_aggregate_share(&aggregate_share_id).await;
+    let mut response = test_case.get_aggregate_share(aggregate_share_id).await;
     assert_eq!(response.status(), StatusCode::OK);
 
     let aggregate_share_resp: AggregateShareMessage = decode_response_body(&mut response).await;
@@ -1158,9 +1158,9 @@ async fn aggregate_share_request_narrower_selector_than_query() {
 
     let response = test_case.post_aggregate_share_request(&request).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let aggregate_share_id = ids_from_aggregate_share_response(*test_case.task.id(), &response);
+    let aggregate_share_id = aggregate_share_id_from_response(*test_case.task.id(), &response);
 
-    let mut response = test_case.get_aggregate_share(&aggregate_share_id).await;
+    let mut response = test_case.get_aggregate_share(aggregate_share_id).await;
     assert_eq!(response.status(), StatusCode::OK);
 
     let aggregate_share_resp: AggregateShareMessage = decode_response_body(&mut response).await;
@@ -1315,13 +1315,13 @@ async fn aggregate_share_request_same_id_different_batch() {
         .post_aggregate_share_request(&request_for_batch(first_interval))
         .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let aggregate_share_id_1 = ids_from_aggregate_share_response(*test_case.task.id(), &response);
+    let aggregate_share_id_1 = aggregate_share_id_from_response(*test_case.task.id(), &response);
 
     let response = test_case
         .post_aggregate_share_request(&request_for_batch(second_interval))
         .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let aggregate_share_id_2 = ids_from_aggregate_share_response(*test_case.task.id(), &response);
+    let aggregate_share_id_2 = aggregate_share_id_from_response(*test_case.task.id(), &response);
 
     assert_ne!(aggregate_share_id_1, aggregate_share_id_2);
 }
@@ -1403,7 +1403,7 @@ async fn aggregate_share_request_get_unrecognized_id() {
     let nonexistent_aggregate_share_id = AggregateShareId::from([99u8; 16]);
 
     let mut response = test_case
-        .get_aggregate_share(&nonexistent_aggregate_share_id)
+        .get_aggregate_share(nonexistent_aggregate_share_id)
         .await;
     test_case.check_unrecognized_aggregate_share_response(
         response.status(),
@@ -1423,7 +1423,7 @@ async fn aggregate_share_delete_nonexistant() {
     let nonexistent_aggregate_share_id = AggregateShareId::from([99u8; 16]);
 
     let mut response = test_case
-        .delete_aggregate_share(&nonexistent_aggregate_share_id)
+        .delete_aggregate_share(nonexistent_aggregate_share_id)
         .await;
     test_case.check_unrecognized_aggregate_share_response(
         response.status(),
@@ -1547,13 +1547,13 @@ async fn recreate_deleted_aggregate_share_time_interval() {
     let mut response = test_case.post_aggregate_share_request(&request).await;
     assert_eq!(response.status(), StatusCode::OK);
     decode_response_body::<AggregateShareMessage>(&mut response).await;
-    let aggregate_share_id = ids_from_aggregate_share_response(*test_case.task.id(), &response);
+    let aggregate_share_id = aggregate_share_id_from_response(*test_case.task.id(), &response);
 
-    let mut response = test_case.delete_aggregate_share(&aggregate_share_id).await;
+    let mut response = test_case.delete_aggregate_share(aggregate_share_id).await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     assert!(take_response_body(&mut response).await.is_empty());
 
-    let mut response = test_case.get_aggregate_share(&aggregate_share_id).await;
+    let mut response = test_case.get_aggregate_share(aggregate_share_id).await;
     test_case.check_unrecognized_aggregate_share_response(
         response.status(),
         take_problem_details(&mut response).await,
@@ -1615,14 +1615,14 @@ async fn recreate_deleted_aggregate_share_leader_selected() {
 
     let mut response = test_case.post_aggregate_share_request(&request).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let aggregate_share_id = ids_from_aggregate_share_response(*test_case.task.id(), &response);
+    let aggregate_share_id = aggregate_share_id_from_response(*test_case.task.id(), &response);
     decode_response_body::<AggregateShareMessage>(&mut response).await;
 
-    let mut response = test_case.delete_aggregate_share(&aggregate_share_id).await;
+    let mut response = test_case.delete_aggregate_share(aggregate_share_id).await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     assert!(take_response_body(&mut response).await.is_empty());
 
-    let mut response = test_case.get_aggregate_share(&aggregate_share_id).await;
+    let mut response = test_case.get_aggregate_share(aggregate_share_id).await;
     test_case.check_unrecognized_aggregate_share_response(
         response.status(),
         take_problem_details(&mut response).await,
@@ -1764,10 +1764,10 @@ async fn recreate_expired_aggregate_share_time_interval() {
 
     let mut response = test_case.post_aggregate_share_request(&request).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let aggregate_share_id = ids_from_aggregate_share_response(*test_case.task.id(), &response);
+    let aggregate_share_id = aggregate_share_id_from_response(*test_case.task.id(), &response);
     decode_response_body::<AggregateShareMessage>(&mut response).await;
 
-    let mut response = test_case.get_aggregate_share(&aggregate_share_id).await;
+    let mut response = test_case.get_aggregate_share(aggregate_share_id).await;
     assert_eq!(response.status(), StatusCode::OK);
     decode_response_body::<AggregateShareMessage>(&mut response).await;
 
@@ -1778,7 +1778,7 @@ async fn recreate_expired_aggregate_share_time_interval() {
 
     assert_eq!(
         test_case
-            .get_aggregate_share(&aggregate_share_id)
+            .get_aggregate_share(aggregate_share_id)
             .await
             .status(),
         StatusCode::NOT_FOUND,
@@ -1858,10 +1858,10 @@ async fn recreate_expired_aggregate_share_leader_selected() {
 
     let mut response = test_case.post_aggregate_share_request(&request).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let aggregate_share_id = ids_from_aggregate_share_response(*test_case.task.id(), &response);
+    let aggregate_share_id = aggregate_share_id_from_response(*test_case.task.id(), &response);
     decode_response_body::<AggregateShareMessage>(&mut response).await;
 
-    let mut response = test_case.get_aggregate_share(&aggregate_share_id).await;
+    let mut response = test_case.get_aggregate_share(aggregate_share_id).await;
     assert_eq!(response.status(), StatusCode::OK);
     decode_response_body::<AggregateShareMessage>(&mut response).await;
 
@@ -1872,7 +1872,7 @@ async fn recreate_expired_aggregate_share_leader_selected() {
 
     assert_eq!(
         test_case
-            .get_aggregate_share(&aggregate_share_id)
+            .get_aggregate_share(aggregate_share_id)
             .await
             .status(),
         StatusCode::NOT_FOUND,
