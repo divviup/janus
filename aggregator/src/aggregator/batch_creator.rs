@@ -4,7 +4,6 @@ use std::{
     cmp::{Ordering, min},
     collections::{BinaryHeap, HashMap, HashSet, VecDeque, binary_heap::PeekMut, hash_map},
     ops::RangeInclusive,
-    sync::Arc,
 };
 
 use futures::future::try_join_all;
@@ -29,25 +28,21 @@ use rand::random;
 use tokio::try_join;
 use tracing::debug;
 
-use crate::aggregator::aggregation_job_writer::{AggregationJobWriter, InitialWrite};
+use crate::aggregator::aggregation_job_writer::{
+    AggregationJobWriter, LeaderInitialWrite, WritableReportAggregation,
+};
 
 /// This data structure loads existing outstanding batches, incrementally assigns new reports to
 /// outstanding batches and aggregation jobs, and provides unused reports at the end.
 ///
 /// If time bucketing is enabled, reports will be separated by timestamp into different sets of
 /// outstanding reports.
-pub struct BatchCreator<'a, const SEED_SIZE: usize, A>
+pub struct BatchCreator<const SEED_SIZE: usize, A>
 where
     A: AsyncAggregator<SEED_SIZE>,
 {
     properties: Properties,
-    aggregation_job_writer: &'a mut AggregationJobWriter<
-        SEED_SIZE,
-        LeaderSelected,
-        A,
-        InitialWrite,
-        ReportAggregationMetadata,
-    >,
+    aggregation_job_writer: AggregationJobWriter<SEED_SIZE, LeaderSelected, A, LeaderInitialWrite>,
     buckets: HashMap<Option<Time>, Bucket>,
     new_batches: Vec<(BatchId, Option<Time>)>,
     newly_filled_batches: HashSet<BatchId>,
@@ -66,7 +61,7 @@ struct Properties {
     aggregation_job_size_histogram: Histogram<u64>,
 }
 
-impl<'a, const SEED_SIZE: usize, A> BatchCreator<'a, SEED_SIZE, A>
+impl<const SEED_SIZE: usize, A> BatchCreator<SEED_SIZE, A>
 where
     A: AsyncAggregator<SEED_SIZE, AggregationParam = ()>,
     A::VerifyState: Encode,
@@ -77,12 +72,11 @@ where
         task_id: TaskId,
         task_min_batch_size: usize,
         task_batch_time_window_size: Option<Duration>,
-        aggregation_job_writer: &'a mut AggregationJobWriter<
+        aggregation_job_writer: AggregationJobWriter<
             SEED_SIZE,
             LeaderSelected,
             A,
-            InitialWrite,
-            ReportAggregationMetadata,
+            LeaderInitialWrite,
         >,
         aggregation_job_size_histogram: Histogram<u64>,
     ) -> Self {
@@ -154,7 +148,7 @@ where
 
         Self::process_batches(
             &self.properties,
-            self.aggregation_job_writer,
+            &mut self.aggregation_job_writer,
             &mut self.report_ids_to_scrub,
             &mut self.new_batches,
             &time_bucket_start_opt,
@@ -180,8 +174,7 @@ where
             SEED_SIZE,
             LeaderSelected,
             A,
-            InitialWrite,
-            ReportAggregationMetadata,
+            LeaderInitialWrite,
         >,
         report_ids_to_scrub: &mut HashSet<ReportId>,
         new_batches: &mut Vec<(BatchId, Option<Time>)>,
@@ -326,8 +319,7 @@ where
             SEED_SIZE,
             LeaderSelected,
             A,
-            InitialWrite,
-            ReportAggregationMetadata,
+            LeaderInitialWrite,
         >,
         report_ids_to_scrub: &mut HashSet<ReportId>,
         aggregation_job_size_histogram: &Histogram<u64>,
@@ -343,21 +335,28 @@ where
         let report_aggregations: Vec<_> = (0u64..)
             .zip(unaggregated_reports.drain(..aggregation_job_size))
             .map(|(ord, report)| {
-                ReportAggregationMetadata::new(
-                    task_id,
-                    aggregation_job_id,
-                    *report.report_id(),
-                    *report.client_timestamp(),
-                    ord,
-                    ReportAggregationMetadataState::Init,
+                WritableReportAggregation::new(
+                    ReportAggregationMetadata::new(
+                        task_id,
+                        aggregation_job_id,
+                        *report.report_id(),
+                        *report.client_timestamp(),
+                        ord,
+                        ReportAggregationMetadataState::Init,
+                    ),
+                    None,
                 )
             })
             .collect();
-        report_ids_to_scrub.extend(report_aggregations.iter().map(|ra| *ra.report_id()));
+        report_ids_to_scrub.extend(
+            report_aggregations
+                .iter()
+                .map(|ra| *ra.report_aggregation().report_id()),
+        );
 
         let client_timestamp_interval = report_aggregations
             .iter()
-            .map(ReportAggregationMetadata::time)
+            .map(|ra| ra.report_aggregation().time())
             .fold(Interval::EMPTY, |interval, timestamp| {
                 interval.merged_with(timestamp).unwrap()
             });
@@ -381,7 +380,7 @@ where
 
     /// Finish creating aggregation jobs with the remaining reports where possible. Marks remaining
     /// unused reports as unaggregated.
-    pub async fn finish(mut self, tx: &Transaction<'_>, vdaf: Arc<A>) -> Result<(), Error> {
+    pub async fn finish(mut self, tx: &Transaction<'_>, vdaf: &A) -> Result<usize, Error> {
         let mut unaggregated_report_ids = Vec::new();
 
         // Create additional aggregation jobs with the remaining reports where possible. These will
@@ -391,7 +390,7 @@ where
         for (time_bucket_start, mut bucket) in self.buckets.into_iter() {
             Self::process_batches(
                 &self.properties,
-                self.aggregation_job_writer,
+                &mut self.aggregation_job_writer,
                 &mut self.report_ids_to_scrub,
                 &mut self.new_batches,
                 &time_bucket_start,
@@ -406,7 +405,7 @@ where
             );
         }
 
-        self.aggregation_job_writer.write(tx, vdaf).await?;
+        let written_jobs = self.aggregation_job_writer.write(vdaf, tx).await?;
 
         // Report scrubbing must wait until after report aggregations have been created,
         // because they have a write-after-read antidependency on the report shares.
@@ -435,7 +434,7 @@ where
                         .mark_report_unaggregated(&self.properties.task_id, report_id))
             ),
         )?;
-        Ok(())
+        Ok(written_jobs.len())
     }
 }
 
