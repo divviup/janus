@@ -393,7 +393,7 @@ impl Aggregator {
         Ok((encoded_hpke_config_list, signature))
     }
 
-    async fn handle_upload(
+    async fn upload_reports(
         &self,
         task_id: &TaskId,
         reports: impl Stream<Item = Result<Report, Error>>,
@@ -407,7 +407,7 @@ impl Aggregator {
             return Err(Arc::new(Error::UnrecognizedTask(*task_id)));
         }
         task_aggregator
-            .handle_upload(
+            .upload_reports(
                 self.datastore.clock(),
                 &self.hpke_keypairs,
                 &self.metrics,
@@ -416,7 +416,7 @@ impl Aggregator {
             .await
     }
 
-    async fn handle_aggregate_init(
+    async fn create_aggregation_job(
         &self,
         task_id: &TaskId,
         aggregation_job_id: &AggregationJobId,
@@ -476,7 +476,7 @@ impl Aggregator {
         };
 
         task_aggregator
-            .handle_aggregate_init(
+            .create_aggregation_job(
                 Arc::clone(&self.datastore),
                 Arc::clone(&self.hpke_keypairs),
                 &self.metrics,
@@ -490,7 +490,7 @@ impl Aggregator {
             .await
     }
 
-    async fn handle_aggregate_continue(
+    async fn continue_aggregation_job(
         &self,
         task_id: &TaskId,
         aggregation_job_id: &AggregationJobId,
@@ -533,7 +533,7 @@ impl Aggregator {
         let request_hash = digest(&SHA256, req_bytes).as_ref().try_into().unwrap();
 
         task_aggregator
-            .handle_aggregate_continue(
+            .continue_aggregation_job(
                 Arc::clone(&self.datastore),
                 &self.metrics,
                 self.cfg.batch_aggregation_shard_count,
@@ -545,7 +545,7 @@ impl Aggregator {
             .await
     }
 
-    async fn handle_aggregate_get(
+    async fn get_aggregation_job(
         &self,
         task_id: &TaskId,
         aggregation_job_id: &AggregationJobId,
@@ -588,11 +588,11 @@ impl Aggregator {
         }
 
         task_aggregator
-            .handle_aggregate_get(Arc::clone(&self.datastore), aggregation_job_id, step)
+            .get_aggregation_job(Arc::clone(&self.datastore), aggregation_job_id, step)
             .await
     }
 
-    async fn handle_aggregate_delete(
+    async fn delete_aggregation_job(
         &self,
         task_id: &TaskId,
         aggregation_job_id: &AggregationJobId,
@@ -629,13 +629,13 @@ impl Aggregator {
         }
 
         task_aggregator
-            .handle_aggregate_delete(&self.datastore, aggregation_job_id)
+            .delete_aggregation_job(&self.datastore, aggregation_job_id)
             .await
     }
 
     /// Handle a collection job creation request. Only supported by the leader. `req_bytes` is an
     /// encoded [`CollectionJobReq`]. Returns an encoded [`CollectionJobResp`] on success.
-    async fn handle_create_collection_job(
+    async fn create_collection_job(
         &self,
         task_id: &TaskId,
         req_bytes: &[u8],
@@ -657,15 +657,18 @@ impl Aggregator {
         }
 
         task_aggregator
-            .handle_create_collection_job(&self.datastore, req_bytes)
+            .create_collection_job(&self.datastore, req_bytes)
             .await
     }
 
-    /// Handle a GET request for a collection job. `collection_job_id` is the unique identifier
-    /// for the collection job parsed out of the request URI. Returns an encoded
-    /// [`Collection`] if the collect job has been run to completion, `None` if the collection
-    /// job has not yet run, or an error otherwise.
-    async fn handle_get_collection_job(
+    /// Handle a GET request for a collection job.
+    ///
+    /// `collection_job_id` is the unique identifier for the collection job parsed out of the
+    /// request URI.
+    ///
+    /// Returns an encoded  [`Collection`] if the collect job has been run to completion, `None` if
+    /// the collection job has not yet run, or an error otherwise.
+    async fn get_collection_job(
         &self,
         task_id: &TaskId,
         collection_job_id: &CollectionJobId,
@@ -687,12 +690,12 @@ impl Aggregator {
         }
 
         task_aggregator
-            .handle_get_collection_job(&self.datastore, collection_job_id)
+            .get_collection_job(&self.datastore, collection_job_id)
             .await
     }
 
     /// Handle a DELETE request for a collection job.
-    async fn handle_delete_collection_job(
+    async fn delete_collection_job(
         &self,
         task_id: &TaskId,
         collection_job_id: &CollectionJobId,
@@ -714,7 +717,7 @@ impl Aggregator {
         }
 
         task_aggregator
-            .handle_delete_collection_job(&self.datastore, collection_job_id)
+            .delete_collection_job(&self.datastore, collection_job_id)
             .await?;
 
         Ok(())
@@ -764,7 +767,7 @@ impl Aggregator {
     /// Handle an aggregate share request. Only supported by the helper. `req_bytes` is an
     /// encoded [`AggregateShareReq`]. Returns the [`AggregateShareId`] and an encoded
     /// [`AggregateShare`].
-    async fn handle_post_aggregate_share(
+    async fn create_aggregate_share(
         &self,
         task_id: &TaskId,
         req_bytes: &[u8],
@@ -786,7 +789,7 @@ impl Aggregator {
             .await?;
 
         task_aggregator
-            .handle_create_aggregate_share(
+            .create_aggregate_share(
                 &self.datastore,
                 self.datastore.clock(),
                 self.cfg.batch_aggregation_shard_count,
@@ -799,7 +802,7 @@ impl Aggregator {
 
     /// Handle a GET request on an aggregate share. Only supported by the helper. Returns an encoded
     /// [`AggregateShare`].
-    async fn handle_get_aggregate_share(
+    async fn get_aggregate_share(
         &self,
         task_id: &TaskId,
         aggregate_share_id: &AggregateShareId,
@@ -819,12 +822,12 @@ impl Aggregator {
             )
             .await?;
         task_aggregator
-            .handle_get_aggregate_share(&self.datastore, &collector_hpke_config, aggregate_share_id)
+            .get_aggregate_share(&self.datastore, &collector_hpke_config, aggregate_share_id)
             .await
     }
 
     /// Handle an aggregate share deletion request. Only supported by the helper.
-    async fn handle_delete_aggregate_share(
+    async fn delete_aggregate_share(
         &self,
         task_id: &TaskId,
         aggregate_share_id: &AggregateShareId,
@@ -847,7 +850,7 @@ impl Aggregator {
             )
             .await?;
         task_aggregator
-            .handle_delete_aggregate_share(&self.datastore, aggregate_share_id)
+            .delete_aggregate_share(&self.datastore, aggregate_share_id)
             .await
     }
 
@@ -1111,7 +1114,7 @@ impl TaskAggregator {
         })
     }
 
-    async fn handle_upload(
+    async fn upload_reports(
         &self,
         clock: &dyn Clock,
         hpke_keypairs: &HpkeKeypairCache,
@@ -1119,7 +1122,7 @@ impl TaskAggregator {
         reports: impl Stream<Item = Result<Report, Error>>,
     ) -> Result<UploadErrors, Arc<Error>> {
         self.vdaf_ops
-            .handle_upload(
+            .upload_reports(
                 clock,
                 hpke_keypairs,
                 metrics,
@@ -1130,7 +1133,7 @@ impl TaskAggregator {
             .await
     }
 
-    async fn handle_aggregate_init(
+    async fn create_aggregation_job(
         &self,
         datastore: Arc<Datastore>,
         hpke_keypairs: Arc<HpkeKeypairCache>,
@@ -1143,7 +1146,7 @@ impl TaskAggregator {
         req_bytes: &[u8],
     ) -> Result<Option<AggregationJobResp>, Error> {
         self.vdaf_ops
-            .handle_aggregate_init(
+            .create_aggregation_job(
                 datastore,
                 hpke_keypairs,
                 metrics,
@@ -1158,7 +1161,7 @@ impl TaskAggregator {
             .await
     }
 
-    async fn handle_aggregate_continue(
+    async fn continue_aggregation_job(
         &self,
         datastore: Arc<Datastore>,
         metrics: &AggregatorMetrics,
@@ -1169,7 +1172,7 @@ impl TaskAggregator {
         request_hash: [u8; 32],
     ) -> Result<AggregationJobContinueResult, Error> {
         self.vdaf_ops
-            .handle_aggregate_continue(
+            .continue_aggregation_job(
                 datastore,
                 metrics,
                 Arc::clone(&self.task),
@@ -1182,34 +1185,34 @@ impl TaskAggregator {
             .await
     }
 
-    async fn handle_aggregate_get(
+    async fn get_aggregation_job(
         &self,
         datastore: Arc<Datastore>,
         aggregation_job_id: &AggregationJobId,
         step: AggregationJobStep,
     ) -> Result<Option<AggregationJobResp>, Error> {
         self.vdaf_ops
-            .handle_aggregate_get(datastore, Arc::clone(&self.task), aggregation_job_id, step)
+            .get_aggregation_job(datastore, &self.task, aggregation_job_id, step)
             .await
     }
 
-    async fn handle_aggregate_delete(
+    async fn delete_aggregation_job(
         &self,
         datastore: &Datastore,
         aggregation_job_id: &AggregationJobId,
     ) -> Result<(), Error> {
         self.vdaf_ops
-            .handle_aggregate_delete(datastore, Arc::clone(&self.task), aggregation_job_id)
+            .delete_aggregation_job(datastore, Arc::clone(&self.task), aggregation_job_id)
             .await
     }
 
-    async fn handle_create_collection_job(
+    async fn create_collection_job(
         &self,
         datastore: &Datastore,
         req_bytes: &[u8],
     ) -> Result<(CollectionJobId, Option<Vec<u8>>), Error> {
         self.vdaf_ops
-            .handle_create_collection_job(
+            .create_collection_job(
                 datastore,
                 datastore.clock(),
                 Arc::clone(&self.task),
@@ -1218,27 +1221,27 @@ impl TaskAggregator {
             .await
     }
 
-    async fn handle_get_collection_job(
+    async fn get_collection_job(
         &self,
         datastore: &Datastore,
         collection_job_id: &CollectionJobId,
     ) -> Result<Option<Vec<u8>>, Error> {
         self.vdaf_ops
-            .handle_get_collection_job(datastore, Arc::clone(&self.task), collection_job_id)
+            .get_collection_job(datastore, Arc::clone(&self.task), collection_job_id)
             .await
     }
 
-    async fn handle_delete_collection_job(
+    async fn delete_collection_job(
         &self,
         datastore: &Datastore,
         collection_job_id: &CollectionJobId,
     ) -> Result<(), Error> {
         self.vdaf_ops
-            .handle_delete_collection_job(datastore, Arc::clone(&self.task), collection_job_id)
+            .delete_collection_job(datastore, Arc::clone(&self.task), collection_job_id)
             .await
     }
 
-    async fn handle_create_aggregate_share(
+    async fn create_aggregate_share(
         &self,
         datastore: &Datastore,
         clock: &dyn Clock,
@@ -1248,7 +1251,7 @@ impl TaskAggregator {
         collector_hpke_config: &HpkeConfig,
     ) -> Result<(AggregateShareId, Vec<u8>), Error> {
         self.vdaf_ops
-            .handle_create_aggregate_share(
+            .create_aggregate_share(
                 datastore,
                 clock,
                 Arc::clone(&self.task),
@@ -1260,14 +1263,14 @@ impl TaskAggregator {
             .await
     }
 
-    async fn handle_get_aggregate_share(
+    async fn get_aggregate_share(
         &self,
         datastore: &Datastore,
         collector_hpke_config: &HpkeConfig,
         aggregate_share_id: &AggregateShareId,
     ) -> Result<Vec<u8>, Error> {
         self.vdaf_ops
-            .handle_get_aggregate_share(
+            .get_aggregate_share(
                 datastore,
                 Arc::clone(&self.task),
                 collector_hpke_config,
@@ -1276,13 +1279,13 @@ impl TaskAggregator {
             .await
     }
 
-    async fn handle_delete_aggregate_share(
+    async fn delete_aggregate_share(
         &self,
         datastore: &Datastore,
         aggregate_share_id: &AggregateShareId,
     ) -> Result<(), Error> {
         self.vdaf_ops
-            .handle_delete_aggregate_share(datastore, Arc::clone(&self.task), aggregate_share_id)
+            .delete_aggregate_share(datastore, Arc::clone(&self.task), aggregate_share_id)
             .await
     }
 }
@@ -1496,7 +1499,7 @@ macro_rules! vdaf_ops_dispatch {
 
 impl VdafOps {
     #[tracing::instrument(skip_all, fields(task_id = ?task.id()), err(level = Level::DEBUG))]
-    async fn handle_upload(
+    async fn upload_reports(
         &self,
         clock: &dyn Clock,
         hpke_keypairs: &HpkeKeypairCache,
@@ -1508,7 +1511,7 @@ impl VdafOps {
         match task.batch_mode() {
             task::BatchMode::TimeInterval => {
                 vdaf_ops_dispatch!(self, (vdaf, VdafType, VERIFY_KEY_LENGTH) => {
-                    Self::handle_upload_generic::<VERIFY_KEY_LENGTH, TimeInterval, VdafType>(
+                    Self::upload_reports_generic::<VERIFY_KEY_LENGTH, TimeInterval, VdafType>(
                         Arc::clone(vdaf),
                         clock,
                         hpke_keypairs,
@@ -1522,7 +1525,7 @@ impl VdafOps {
             }
             task::BatchMode::LeaderSelected { .. } => {
                 vdaf_ops_dispatch!(self, (vdaf, VdafType, VERIFY_KEY_LENGTH) => {
-                    Self::handle_upload_generic::<VERIFY_KEY_LENGTH, LeaderSelected, VdafType>(
+                    Self::upload_reports_generic::<VERIFY_KEY_LENGTH, LeaderSelected, VdafType>(
                         Arc::clone(vdaf),
                         clock,
                         hpke_keypairs,
@@ -1545,7 +1548,7 @@ impl VdafOps {
         fields(task_id = ?task.id()),
         err(level = Level::DEBUG)
     )]
-    async fn handle_aggregate_init(
+    async fn create_aggregation_job(
         &self,
         datastore: Arc<Datastore>,
         hpke_keypairs: Arc<HpkeKeypairCache>,
@@ -1561,7 +1564,7 @@ impl VdafOps {
         match task.batch_mode() {
             task::BatchMode::TimeInterval => {
                 vdaf_ops_dispatch!(self, (vdaf, VdafType, VERIFY_KEY_LENGTH) => {
-                    Self::handle_aggregate_init_generic::<
+                    Self::create_aggregation_job_generic::<
                         VERIFY_KEY_LENGTH,
                         TimeInterval,
                         VdafType,
@@ -1583,7 +1586,7 @@ impl VdafOps {
             }
             task::BatchMode::LeaderSelected { .. } => {
                 vdaf_ops_dispatch!(self, (vdaf, VdafType, VERIFY_KEY_LENGTH) => {
-                    Self::handle_aggregate_init_generic::<
+                    Self::create_aggregation_job_generic::<
                         VERIFY_KEY_LENGTH,
                         LeaderSelected,
                         VdafType,
@@ -1611,7 +1614,7 @@ impl VdafOps {
         fields(task_id = ?task.id(), step = %req.step()),
         err(level = Level::DEBUG)
     )]
-    async fn handle_aggregate_continue(
+    async fn continue_aggregation_job(
         &self,
         datastore: Arc<Datastore>,
         metrics: &AggregatorMetrics,
@@ -1625,7 +1628,7 @@ impl VdafOps {
         match task.batch_mode() {
             task::BatchMode::TimeInterval => {
                 vdaf_ops_dispatch!(self, (vdaf, VdafType, VERIFY_KEY_LENGTH) => {
-                    Self::handle_aggregate_continue_generic::<
+                    Self::continue_aggregation_job_generic::<
                         VERIFY_KEY_LENGTH,
                         TimeInterval,
                         VdafType,
@@ -1645,7 +1648,7 @@ impl VdafOps {
             }
             task::BatchMode::LeaderSelected { .. } => {
                 vdaf_ops_dispatch!(self, (vdaf, VdafType, VERIFY_KEY_LENGTH) => {
-                    Self::handle_aggregate_continue_generic::<
+                    Self::continue_aggregation_job_generic::<
                         VERIFY_KEY_LENGTH,
                         LeaderSelected,
                         VdafType,
@@ -1671,23 +1674,23 @@ impl VdafOps {
         fields(task_id = ?task.id()),
         err(level = Level::DEBUG)
     )]
-    async fn handle_aggregate_get(
+    async fn get_aggregation_job(
         &self,
         datastore: Arc<Datastore>,
-        task: Arc<AggregatorTask>,
+        task: &AggregatorTask,
         aggregation_job_id: &AggregationJobId,
         step: AggregationJobStep,
     ) -> Result<Option<AggregationJobResp>, Error> {
         match task.batch_mode() {
             task::BatchMode::TimeInterval => {
                 vdaf_ops_dispatch!(self, (vdaf, VdafType, VERIFY_KEY_LENGTH) => {
-                    Self::handle_aggregate_get_generic::<
+                    Self::get_aggregation_job_generic::<
                         VERIFY_KEY_LENGTH,
                         TimeInterval,
                         VdafType,
                     >(
                         datastore,
-                        Arc::clone(vdaf),
+                        vdaf,
                         task,
                         aggregation_job_id,
                         step,
@@ -1697,13 +1700,13 @@ impl VdafOps {
 
             task::BatchMode::LeaderSelected { .. } => {
                 vdaf_ops_dispatch!(self, (vdaf, VdafType, VERIFY_KEY_LENGTH) => {
-                    Self::handle_aggregate_get_generic::<
+                    Self::get_aggregation_job_generic::<
                         VERIFY_KEY_LENGTH,
                         LeaderSelected,
                         VdafType,
                     >(
                         datastore,
-                        Arc::clone(vdaf),
+                        vdaf,
                         task,
                         aggregation_job_id,
                         step,
@@ -1718,7 +1721,7 @@ impl VdafOps {
         fields(task_id = ?task.id()),
         err(level = Level::DEBUG)
     )]
-    async fn handle_aggregate_delete(
+    async fn delete_aggregation_job(
         &self,
         datastore: &Datastore,
         task: Arc<AggregatorTask>,
@@ -1727,7 +1730,7 @@ impl VdafOps {
         match task.batch_mode() {
             task::BatchMode::TimeInterval => {
                 vdaf_ops_dispatch!(self, (_, VdafType, VERIFY_KEY_LENGTH) => {
-                    Self::handle_aggregate_delete_generic::<
+                    Self::delete_aggregation_job_generic::<
                         VERIFY_KEY_LENGTH,
                         TimeInterval,
                         VdafType,
@@ -1740,7 +1743,7 @@ impl VdafOps {
             }
             task::BatchMode::LeaderSelected { .. } => {
                 vdaf_ops_dispatch!(self, (_, VdafType, VERIFY_KEY_LENGTH) => {
-                    Self::handle_aggregate_delete_generic::<
+                    Self::delete_aggregation_job_generic::<
                         VERIFY_KEY_LENGTH,
                         LeaderSelected,
                         VdafType,
@@ -1754,7 +1757,7 @@ impl VdafOps {
         }
     }
 
-    async fn handle_upload_generic<const SEED_SIZE: usize, B, A>(
+    async fn upload_reports_generic<const SEED_SIZE: usize, B, A>(
         vdaf: Arc<A>,
         clock: &dyn Clock,
         hpke_keypairs: &HpkeKeypairCache,
@@ -2218,7 +2221,7 @@ impl VdafOps {
     /// Implements [helper aggregate initialization][1].
     ///
     /// [1]: https://www.ietf.org/archive/id/draft-ietf-ppm-dap-07.html#name-helper-initialization
-    async fn handle_aggregate_init_generic<const SEED_SIZE: usize, B, A>(
+    async fn create_aggregation_job_generic<const SEED_SIZE: usize, B, A>(
         datastore: Arc<Datastore>,
         hpke_keypairs: Arc<HpkeKeypairCache>,
         vdaf: Arc<A>,
@@ -2237,10 +2240,12 @@ impl VdafOps {
     {
         // Unwrap safety: SHA-256 computed by ring should always be 32 bytes.
         let request_hash = digest(&SHA256, req_bytes).as_ref().try_into().unwrap();
+        // Parse the aggregation job request and call an inner method, so we can decorate it with a
+        // tracing span that includes request fields.
         let req =
             AggregationJobInitializeReq::get_decoded(req_bytes).map_err(Error::MessageDecode)?;
 
-        Self::handle_aggregate_init_inner::<SEED_SIZE, B, A>(
+        Self::create_aggregation_job_inner::<SEED_SIZE, B, A>(
             datastore,
             hpke_keypairs,
             vdaf,
@@ -2262,7 +2267,7 @@ impl VdafOps {
         fields(verification_key_id = req.verification_key_id()),
         err(level = Level::DEBUG)
     )]
-    async fn handle_aggregate_init_inner<const SEED_SIZE: usize, B, A>(
+    async fn create_aggregation_job_inner<const SEED_SIZE: usize, B, A>(
         datastore: Arc<Datastore>,
         hpke_keypairs: Arc<HpkeKeypairCache>,
         vdaf: Arc<A>,
@@ -2360,7 +2365,7 @@ impl VdafOps {
 
         match task.aggregation_mode() {
             Some(AggregationMode::Synchronous) => {
-                Self::handle_aggregate_init_generic_sync(
+                Self::create_aggregation_job_sync(
                     datastore,
                     hpke_keypairs,
                     vdaf,
@@ -2377,7 +2382,7 @@ impl VdafOps {
             }
 
             Some(AggregationMode::Asynchronous) => {
-                Self::handle_aggregate_init_generic_async(
+                Self::create_aggregation_job_async(
                     datastore,
                     vdaf,
                     metrics,
@@ -2397,7 +2402,7 @@ impl VdafOps {
     }
 
     // All report aggregations must be in the HelperInitProcessing state.
-    async fn handle_aggregate_init_generic_sync<const SEED_SIZE: usize, B, A>(
+    async fn create_aggregation_job_sync<const SEED_SIZE: usize, B, A>(
         datastore: Arc<Datastore>,
         hpke_keypairs: Arc<HpkeKeypairCache>,
         vdaf: Arc<A>,
@@ -2421,7 +2426,7 @@ impl VdafOps {
         if let Some(verify_resps) = datastore
             .run_tx("aggregate_init_idempotecy", |tx| {
                 let vdaf = Arc::clone(&vdaf);
-                let task = Arc::clone(&task);
+                let task_id = *task.id();
                 let aggregation_job = Arc::clone(&aggregation_job);
                 let report_aggregations = Arc::clone(&report_aggregations);
                 let log_forbidden_mutations = log_forbidden_mutations.clone();
@@ -2430,7 +2435,7 @@ impl VdafOps {
                     Self::check_aggregate_init_idempotency(
                         tx,
                         vdaf.as_ref(),
-                        task.id(),
+                        &task_id,
                         request_hash,
                         &aggregation_job,
                         report_aggregations.iter(),
@@ -2457,7 +2462,7 @@ impl VdafOps {
         .await?;
 
         // Store data to datastore.
-        let verify_resps = Self::handle_aggregate_init_generic_write(
+        let verify_resps = Self::create_aggregation_job_write(
             datastore,
             vdaf,
             metrics,
@@ -2475,7 +2480,7 @@ impl VdafOps {
     }
 
     // All report aggregations must be in the HelperInitProcessing state.
-    async fn handle_aggregate_init_generic_async<const SEED_SIZE: usize, B, A>(
+    async fn create_aggregation_job_async<const SEED_SIZE: usize, B, A>(
         datastore: Arc<Datastore>,
         vdaf: Arc<A>,
         metrics: &AggregatorMetrics,
@@ -2491,7 +2496,7 @@ impl VdafOps {
         B: AccumulableBatchMode,
         A: AsyncAggregator<SEED_SIZE>,
     {
-        Self::handle_aggregate_init_generic_write(
+        Self::create_aggregation_job_write(
             datastore,
             vdaf,
             metrics,
@@ -2513,7 +2518,7 @@ impl VdafOps {
         Ok(None)
     }
 
-    async fn handle_aggregate_init_generic_write<const SEED_SIZE: usize, B, A>(
+    async fn create_aggregation_job_write<const SEED_SIZE: usize, B, A>(
         datastore: Arc<Datastore>,
         vdaf: Arc<A>,
         metrics: &AggregatorMetrics,
@@ -2617,7 +2622,7 @@ impl VdafOps {
         Ok(verify_resps)
     }
 
-    async fn handle_aggregate_continue_generic<
+    async fn continue_aggregation_job_generic<
         const SEED_SIZE: usize,
         B: AccumulableBatchMode,
         A: AsyncAggregator<SEED_SIZE>,
@@ -2643,7 +2648,7 @@ impl VdafOps {
         let req = Arc::new(req);
         let response = datastore
             .run_tx("aggregate_continue", |tx| {
-                let vdaf = Arc::clone(&vdaf);
+                let vdaf = vdaf.clone();
                 let metrics = metrics.clone();
                 let task = Arc::clone(&task);
                 let aggregation_job_id = *aggregation_job_id;
@@ -3008,39 +3013,39 @@ impl VdafOps {
     }
 
     /// Handle requests to the helper to get an aggregation job.
-    async fn handle_aggregate_get_generic<
+    async fn get_aggregation_job_generic<
         const SEED_SIZE: usize,
         B: AccumulableBatchMode,
         A: AsyncAggregator<SEED_SIZE>,
     >(
         datastore: Arc<Datastore>,
-        vdaf: Arc<A>,
-        task: Arc<AggregatorTask>,
+        vdaf: &A,
+        task: &AggregatorTask,
         aggregation_job_id: &AggregationJobId,
         step: AggregationJobStep,
     ) -> Result<Option<AggregationJobResp>, Error> {
         Ok(datastore
             .run_tx("get_aggregation_job", |tx| {
-                let vdaf = Arc::clone(&vdaf);
-                let task = Arc::clone(&task);
+                let vdaf = vdaf.clone();
+                let task_id = *task.id();
                 let aggregation_job_id = *aggregation_job_id;
 
                 Box::pin(async move {
                     // Read aggregation job & report aggregations.
                     let aggregation_job = tx
-                        .get_aggregation_job::<SEED_SIZE, B, A>(task.id(), &aggregation_job_id)
+                        .get_aggregation_job::<SEED_SIZE, B, A>(&task_id, &aggregation_job_id)
                         .await?
                         .ok_or_else(|| {
                             datastore::Error::User(
-                                Error::UnrecognizedAggregationJob(*task.id(), aggregation_job_id)
+                                Error::UnrecognizedAggregationJob(task_id, aggregation_job_id)
                                     .into(),
                             )
                         })?;
                     let report_aggregations = tx
                         .get_report_aggregations_for_aggregation_job(
-                            vdaf.as_ref(),
+                            &vdaf,
                             &Role::Helper,
-                            task.id(),
+                            &task_id,
                             &aggregation_job_id,
                         )
                         .await?;
@@ -3049,7 +3054,7 @@ impl VdafOps {
                     if aggregation_job.step() != step {
                         return Err(datastore::Error::User(
                             Error::StepMismatch {
-                                task_id: *task.id(),
+                                task_id,
                                 aggregation_job_id,
                                 expected_step: aggregation_job.step(),
                                 got_step: step,
@@ -3073,15 +3078,14 @@ impl VdafOps {
 
                         AggregationJobState::Abandoned => {
                             return Err(datastore::Error::User(
-                                Error::AbandonedAggregationJob(*task.id(), *aggregation_job.id())
+                                Error::AbandonedAggregationJob(task_id, *aggregation_job.id())
                                     .into(),
                             ));
                         }
 
                         AggregationJobState::Deleted => {
                             return Err(datastore::Error::User(
-                                Error::DeletedAggregationJob(*task.id(), *aggregation_job.id())
-                                    .into(),
+                                Error::DeletedAggregationJob(task_id, *aggregation_job.id()).into(),
                             ));
                         }
                     })
@@ -3091,7 +3095,7 @@ impl VdafOps {
     }
 
     /// Handle requests to the helper to delete an aggregation job.
-    async fn handle_aggregate_delete_generic<
+    async fn delete_aggregation_job_generic<
         const SEED_SIZE: usize,
         B: AccumulableBatchMode,
         A: AsyncAggregator<SEED_SIZE>,
@@ -3129,7 +3133,7 @@ impl VdafOps {
         fields(task_id = ?task.id()),
         err(level = Level::DEBUG)
     )]
-    async fn handle_create_collection_job(
+    async fn create_collection_job(
         &self,
         datastore: &Datastore,
         clock: &dyn Clock,
@@ -3139,7 +3143,7 @@ impl VdafOps {
         match task.batch_mode() {
             task::BatchMode::TimeInterval => {
                 vdaf_ops_dispatch!(self, (vdaf, VdafType, VERIFY_KEY_LENGTH) => {
-                    Self::handle_create_collection_job_generic::<
+                    Self::create_collection_job_generic::<
                         VERIFY_KEY_LENGTH,
                         TimeInterval,
                         VdafType,
@@ -3149,7 +3153,7 @@ impl VdafOps {
             }
             task::BatchMode::LeaderSelected { .. } => {
                 vdaf_ops_dispatch!(self, (vdaf, VdafType, VERIFY_KEY_LENGTH) => {
-                    Self::handle_create_collection_job_generic::<
+                    Self::create_collection_job_generic::<
                         VERIFY_KEY_LENGTH,
                         LeaderSelected,
                         VdafType,
@@ -3159,7 +3163,7 @@ impl VdafOps {
         }
     }
 
-    async fn handle_create_collection_job_generic<
+    async fn create_collection_job_generic<
         const SEED_SIZE: usize,
         B: CollectableBatchMode,
         A: AsyncAggregator<SEED_SIZE>,
@@ -3175,7 +3179,7 @@ impl VdafOps {
         let req =
             Arc::new(CollectionJobReq::<B>::get_decoded(req_bytes).map_err(Error::MessageDecode)?);
 
-        Self::handle_create_collection_job_inner(datastore, clock, task, vdaf, req).await
+        Self::create_collection_job_inner(datastore, clock, task, vdaf, req).await
     }
 
     /// Handle creation of a collection job, returning the job ID and possibly an encoded
@@ -3185,7 +3189,7 @@ impl VdafOps {
         fields(query = ?req.query().query_body()),
         err(level = Level::DEBUG)
     )]
-    async fn handle_create_collection_job_inner<const SEED_SIZE: usize, B, A>(
+    async fn create_collection_job_inner<const SEED_SIZE: usize, B, A>(
         datastore: &Datastore,
         clock: &dyn Clock,
         task: Arc<AggregatorTask>,
@@ -3341,7 +3345,7 @@ impl VdafOps {
         fields(task_id = ?task.id()),
         err(level = Level::DEBUG)
     )]
-    async fn handle_get_collection_job(
+    async fn get_collection_job(
         &self,
         datastore: &Datastore,
         task: Arc<AggregatorTask>,
@@ -3350,7 +3354,7 @@ impl VdafOps {
         match task.batch_mode() {
             task::BatchMode::TimeInterval => {
                 vdaf_ops_dispatch!(self, (vdaf, VdafType, VERIFY_KEY_LENGTH) => {
-                    Self::handle_get_collection_job_generic::<
+                    Self::get_collection_job_generic::<
                         VERIFY_KEY_LENGTH,
                         TimeInterval,
                         VdafType,
@@ -3360,7 +3364,7 @@ impl VdafOps {
             }
             task::BatchMode::LeaderSelected { .. } => {
                 vdaf_ops_dispatch!(self, (vdaf, VdafType, VERIFY_KEY_LENGTH) => {
-                    Self::handle_get_collection_job_generic::<
+                    Self::get_collection_job_generic::<
                         VERIFY_KEY_LENGTH,
                         LeaderSelected,
                         VdafType,
@@ -3372,7 +3376,7 @@ impl VdafOps {
     }
 
     /// return value is an encoded `CollectionJobResp<B>`
-    async fn handle_get_collection_job_generic<const SEED_SIZE: usize, B, A>(
+    async fn get_collection_job_generic<const SEED_SIZE: usize, B, A>(
         datastore: &Datastore,
         task: Arc<AggregatorTask>,
         vdaf: Arc<A>,
@@ -3505,7 +3509,7 @@ impl VdafOps {
         fields(task_id = ?task.id()),
         err(level = Level::DEBUG)
     )]
-    async fn handle_delete_collection_job(
+    async fn delete_collection_job(
         &self,
         datastore: &Datastore,
         task: Arc<AggregatorTask>,
@@ -3514,7 +3518,7 @@ impl VdafOps {
         match task.batch_mode() {
             task::BatchMode::TimeInterval => {
                 vdaf_ops_dispatch!(self, (vdaf, VdafType, VERIFY_KEY_LENGTH) => {
-                    Self::handle_delete_collection_job_generic::<
+                    Self::delete_collection_job_generic::<
                         VERIFY_KEY_LENGTH,
                         TimeInterval,
                         VdafType,
@@ -3524,7 +3528,7 @@ impl VdafOps {
             }
             task::BatchMode::LeaderSelected { .. } => {
                 vdaf_ops_dispatch!(self, (vdaf, VdafType, VERIFY_KEY_LENGTH) => {
-                    Self::handle_delete_collection_job_generic::<
+                    Self::delete_collection_job_generic::<
                         VERIFY_KEY_LENGTH,
                         LeaderSelected,
                         VdafType,
@@ -3535,7 +3539,7 @@ impl VdafOps {
         }
     }
 
-    async fn handle_delete_collection_job_generic<
+    async fn delete_collection_job_generic<
         const SEED_SIZE: usize,
         B: CollectableBatchMode,
         A: AsyncAggregator<SEED_SIZE>,
@@ -3586,7 +3590,7 @@ impl VdafOps {
         fields(task_id = ?task.id()),
         err(level = Level::DEBUG)
     )]
-    async fn handle_get_aggregate_share(
+    async fn get_aggregate_share(
         &self,
         datastore: &Datastore,
         task: Arc<AggregatorTask>,
@@ -3604,7 +3608,7 @@ impl VdafOps {
                         _dp_strategy,
                         DpStrategyType
                     ) => {
-                        Self::handle_get_aggregate_share_generic::<
+                        Self::get_aggregate_share_generic::<
                             VERIFY_KEY_LENGTH,
                             TimeInterval,
                             DpStrategyType,
@@ -3629,7 +3633,7 @@ impl VdafOps {
                         _dp_strategy,
                         DpStrategyType
                     ) => {
-                        Self::handle_get_aggregate_share_generic::<
+                        Self::get_aggregate_share_generic::<
                             VERIFY_KEY_LENGTH,
                             LeaderSelected,
                             DpStrategyType,
@@ -3647,7 +3651,7 @@ impl VdafOps {
         }
     }
 
-    async fn handle_get_aggregate_share_generic<
+    async fn get_aggregate_share_generic<
         const SEED_SIZE: usize,
         B: CollectableBatchMode,
         S: DifferentialPrivacyStrategy + Clone + Send + Sync + 'static,
@@ -3694,7 +3698,7 @@ impl VdafOps {
         fields(task_id = ?task.id()),
         err(level = Level::DEBUG)
     )]
-    async fn handle_create_aggregate_share(
+    async fn create_aggregate_share(
         &self,
         datastore: &Datastore,
         clock: &dyn Clock,
@@ -3715,7 +3719,7 @@ impl VdafOps {
                         dp_strategy,
                         DpStrategyType
                     ) => {
-                        Self::handle_create_aggregate_share_generic::<
+                        Self::create_aggregate_share_generic::<
                             VERIFY_KEY_LENGTH,
                             TimeInterval,
                             DpStrategyType,
@@ -3744,7 +3748,7 @@ impl VdafOps {
                         dp_strategy,
                         DpStrategyType
                     ) => {
-                        Self::handle_create_aggregate_share_generic::<
+                        Self::create_aggregate_share_generic::<
                             VERIFY_KEY_LENGTH,
                             LeaderSelected,
                             DpStrategyType,
@@ -3768,7 +3772,7 @@ impl VdafOps {
 
     /// Handle creation of an aggregate share, returning the share ID and an encoded
     /// `AggregateShare`.
-    async fn handle_create_aggregate_share_generic<
+    async fn create_aggregate_share_generic<
         const SEED_SIZE: usize,
         B: CollectableBatchMode,
         S: DifferentialPrivacyStrategy + Clone + Send + Sync + 'static,
@@ -3789,7 +3793,7 @@ impl VdafOps {
         let aggregate_share_req =
             Arc::new(AggregateShareReq::<B>::get_decoded(req_bytes).map_err(Error::MessageDecode)?);
 
-        Self::handle_create_aggregate_share_inner(
+        Self::create_aggregate_share_inner(
             datastore,
             clock,
             task,
@@ -3813,7 +3817,7 @@ impl VdafOps {
         ),
         err(level = Level::DEBUG)
     )]
-    async fn handle_create_aggregate_share_inner<
+    async fn create_aggregate_share_inner<
         const SEED_SIZE: usize,
         B: CollectableBatchMode,
         S: DifferentialPrivacyStrategy + Clone + Send + Sync + 'static,
@@ -4057,7 +4061,7 @@ impl VdafOps {
         fields(task_id = ?task.id()),
         err(level = Level::DEBUG)
     )]
-    async fn handle_delete_aggregate_share(
+    async fn delete_aggregate_share(
         &self,
         datastore: &Datastore,
         task: Arc<AggregatorTask>,
