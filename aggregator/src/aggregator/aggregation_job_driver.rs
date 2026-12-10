@@ -1112,9 +1112,10 @@ where
         let task_id = *task.id();
         let mut aggregation_job_writer =
             AggregationJobWriter::<SEED_SIZE, _, _, UpdateWrite, _>::new(
-                Arc::new(task),
+                *task.id(),
                 self.batch_aggregation_shard_count,
                 Some(AggregationJobWriterMetrics {
+                    vdaf_instance: task.vdaf().clone(),
                     report_aggregation_success_counter: self.aggregation_success_counter.clone(),
                     aggregate_step_failure_counter: self.aggregate_step_failure_counter.clone(),
                     aggregated_report_share_dimension_histogram: self
@@ -1383,9 +1384,10 @@ where
         let task_id = *task.id();
         let mut aggregation_job_writer =
             AggregationJobWriter::<SEED_SIZE, _, _, UpdateWrite, _>::new(
-                Arc::new(task),
+                *task.id(),
                 self.batch_aggregation_shard_count,
                 Some(AggregationJobWriterMetrics {
+                    vdaf_instance: task.vdaf().clone(),
                     report_aggregation_success_counter: self.aggregation_success_counter.clone(),
                     aggregate_step_failure_counter: self.aggregate_step_failure_counter.clone(),
                     aggregated_report_share_dimension_histogram: self
@@ -1551,6 +1553,7 @@ where
 
         // Write results back to datastore.
         let metrics = AggregationJobWriterMetrics {
+            vdaf_instance: task.vdaf().clone(),
             report_aggregation_success_counter: self.aggregation_success_counter.clone(),
             aggregate_step_failure_counter: self.aggregate_step_failure_counter.clone(),
             aggregated_report_share_dimension_histogram: self
@@ -1576,7 +1579,7 @@ where
 
                     let mut aggregation_job_writer =
                         AggregationJobWriter::<SEED_SIZE, _, _, UpdateWrite, _>::new(
-                            Arc::new(task),
+                            *task.id(),
                             batch_aggregation_shard_count,
                             Some(metrics),
                             task_aggregation_counters,
@@ -1643,6 +1646,7 @@ where
 
         // Write results back to datastore.
         let metrics = AggregationJobWriterMetrics {
+            vdaf_instance: task.vdaf().clone(),
             report_aggregation_success_counter: self.aggregation_success_counter.clone(),
             aggregate_step_failure_counter: self.aggregate_step_failure_counter.clone(),
             aggregated_report_share_dimension_histogram: self
@@ -1666,7 +1670,7 @@ where
                         report_aggregations.iter().map(Cow::Borrowed).collect();
                     let mut aggregation_job_writer =
                         AggregationJobWriter::<SEED_SIZE, _, _, UpdateWrite, _>::new(
-                            Arc::new(task),
+                            *task.id(),
                             batch_aggregation_shard_count,
                             Some(metrics),
                             task_aggregation_counters,
@@ -1785,7 +1789,7 @@ where
 
                     let mut aggregation_job_writer =
                         AggregationJobWriter::<SEED_SIZE, _, _, UpdateWrite, _>::new(
-                            Arc::new(task),
+                            *task.id(),
                             batch_aggregation_shard_count,
                             None,
                             TaskAggregationCounter::default(),

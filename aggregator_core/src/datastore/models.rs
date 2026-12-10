@@ -537,6 +537,24 @@ pub enum AggregationJobState {
     Deleted,
 }
 
+impl AggregationJobState {
+    pub fn is_terminal(&self) -> bool {
+        self.is_deleted() || self.is_abandoned() || self.is_finished()
+    }
+
+    pub fn is_deleted(&self) -> bool {
+        matches!(self, Self::Deleted { .. })
+    }
+
+    pub fn is_abandoned(&self) -> bool {
+        matches!(self, Self::Abandoned)
+    }
+
+    pub fn is_finished(&self) -> bool {
+        matches!(self, Self::Finished { .. })
+    }
+}
+
 /// LeaseToken represents an opaque value used to determine the identity of a lease.
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub struct LeaseToken([u8; Self::LEN]);
@@ -1015,6 +1033,14 @@ impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>> ReportAggregationSta
         }
     }
 
+    pub fn is_failed(&self) -> bool {
+        matches!(self, Self::Failed { .. })
+    }
+
+    pub fn is_finished(&self) -> bool {
+        matches!(self, Self::Finished)
+    }
+
     /// Returns the encoded values for the various messages which might be included in a
     /// ReportAggregationState. The order of returned values is verification state, verification
     /// message, output share, transition error.
@@ -1277,6 +1303,12 @@ impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>> Eq
 pub enum ReportAggregationMetadataState {
     Init,
     Failed { report_error: ReportError },
+}
+
+impl ReportAggregationMetadataState {
+    pub fn is_failed(&self) -> bool {
+        matches!(self, Self::Failed { .. })
+    }
 }
 
 /// Metadata from the state of a single client report's ongoing aggregation. This is like

@@ -17,11 +17,10 @@ use janus_aggregator_core::{
         },
         task_counters::TaskAggregationCounter,
     },
-    task::AggregatorTask,
 };
 use janus_core::{report_id::ReportIdChecksumExt as _, vdaf::VdafInstance};
 use janus_messages::{
-    AggregationJobId, Interval, ReportError, ReportId, ReportIdChecksum, Time, VerifyResp,
+    AggregationJobId, Interval, ReportError, ReportId, ReportIdChecksum, TaskId, Time, VerifyResp,
     VerifyStepResult,
 };
 use opentelemetry::{
@@ -40,7 +39,7 @@ where
     B: AccumulableBatchMode,
     A: AsyncAggregator<SEED_SIZE>,
 {
-    task: Arc<AggregatorTask>,
+    task_id: TaskId,
     batch_aggregation_shard_count: u64,
     aggregation_parameter: Option<A::AggregationParam>,
     aggregation_jobs: HashMap<AggregationJobId, AggregationJobInfo<SEED_SIZE, B, A, RA>>,
@@ -49,14 +48,6 @@ where
     task_aggregation_counters: TaskAggregationCounter,
 
     _phantom_wt: PhantomData<WT>,
-}
-
-/// Metrics for the aggregation job writer.
-#[derive(Clone)]
-pub struct AggregationJobWriterMetrics {
-    pub report_aggregation_success_counter: Counter<u64>,
-    pub aggregate_step_failure_counter: Counter<u64>,
-    pub aggregated_report_share_dimension_histogram: Histogram<u64>,
 }
 
 #[allow(private_bounds)]
@@ -69,13 +60,13 @@ where
 {
     /// Create a new, empty aggregation job writer.
     pub fn new(
-        task: Arc<AggregatorTask>,
+        task_id: TaskId,
         batch_aggregation_shard_count: u64,
         metrics: Option<AggregationJobWriterMetrics>,
         task_aggregation_counters: TaskAggregationCounter,
     ) -> Self {
         Self {
-            task,
+            task_id,
             batch_aggregation_shard_count,
             aggregation_parameter: None,
             aggregation_jobs: HashMap::new(),
@@ -248,12 +239,6 @@ where
             })
             .collect())
     }
-
-    fn update_metrics<F: FnOnce(&AggregationJobWriterMetrics)>(&self, f: F) {
-        if let Some(metrics) = self.metrics.as_ref() {
-            f(metrics)
-        }
-    }
 }
 
 /// Generic callback used in the internals of aggregation job writers. Different implementations are
@@ -379,9 +364,7 @@ impl WriteType for UpdateWrite {
         // For updates of aggregation jobs into a terminal state, increment
         // aggregation_jobs_terminated. (This is safe to do since we will not process a terminal
         // aggregation job again.)
-        if aggregation_job.state() != &AggregationJobState::Active
-            && aggregation_job.state() != &AggregationJobState::AwaitingRequest
-        {
+        if aggregation_job.state().is_terminal() {
             *batch_aggregation = BatchAggregation::new(
                 *batch_aggregation.task_id(),
                 batch_aggregation.batch_identifier().clone(),
@@ -454,17 +437,16 @@ where
         vdaf: &A,
         writer: &'a AggregationJobWriter<SEED_SIZE, B, A, WT, RA>,
     ) -> Result<Self, Error> {
-        let aggregation_parameter = match writer.aggregation_parameter() {
-            Some(aggregation_parameter) => aggregation_parameter,
+        let aggregation_parameter = if let Some(ap) = writer.aggregation_parameter() {
+            ap
+        } else {
             // None means no aggregation jobs to write, so we can safely short-circuit.
-            None => {
-                return Ok(Self {
-                    writer,
-                    batch_aggregation_ord: 0,
-                    by_aggregation_job: HashMap::default(),
-                    batch_aggregations: HashMap::default(),
-                });
-            }
+            return Ok(Self {
+                writer,
+                batch_aggregation_ord: 0,
+                by_aggregation_job: HashMap::default(),
+                batch_aggregations: HashMap::default(),
+            });
         };
 
         // Create a copy-on-write instance of our state to allow efficient imperative updates with
@@ -502,7 +484,7 @@ where
             |batch_identifier| {
                 tx.get_batch_aggregation::<SEED_SIZE, B, A>(
                     vdaf,
-                    writer.task.id(),
+                    &writer.task_id,
                     batch_identifier,
                     aggregation_parameter,
                     batch_aggregation_ord,
@@ -551,7 +533,7 @@ where
                     .get(aggregation_job_id)
                     .unwrap()
                     .aggregation_job;
-                if matches!(aggregation_job.state(), AggregationJobState::Abandoned) {
+                if aggregation_job.state().is_abandoned() {
                     continue;
                 }
 
@@ -579,10 +561,11 @@ where
 
     /// Update batch aggregations to reflect the report aggregations that will be written.
     fn update_batch_aggregations_from_report_aggregations(&mut self) -> Result<(), Error> {
-        let aggregation_parameter = match self.writer.aggregation_parameter() {
-            Some(aggregation_parameter) => aggregation_parameter,
+        let aggregation_parameter = if let Some(ap) = self.writer.aggregation_parameter() {
+            ap
+        } else {
             // None means there are no aggregation jobs to write, so we can safely short-circuit.
-            None => return Ok(()),
+            return Ok(());
         };
 
         for (batch_identifier, by_aggregation_job_index) in &self.writer.by_batch_identifier_index {
@@ -595,7 +578,7 @@ where
                     (
                         Operation::Put,
                         BatchAggregation::new(
-                            *self.writer.task.id(),
+                            self.writer.task_id,
                             batch_identifier.clone(),
                             aggregation_parameter.clone(),
                             self.batch_aggregation_ord,
@@ -633,7 +616,7 @@ where
 
                     let mut is_finished = false;
                     let ra_batch_aggregation = BatchAggregation::new(
-                        *self.writer.task.id(),
+                        self.writer.task_id,
                         batch_identifier.clone(),
                         aggregation_parameter.clone(),
                         self.batch_aggregation_ord,
@@ -664,80 +647,9 @@ where
                         Ok(merged_batch_aggregation) => {
                             if is_finished {
                                 self.writer.task_aggregation_counters.increment_success();
-                                self.writer.update_metrics(|metrics| {
-                                    metrics.report_aggregation_success_counter.add(1, &[]);
-
-                                    // Bucket written reports by the size of their encoded
-                                    // measurement in field elements.
-                                    use VdafInstance::*;
-                                    match self.writer.task.vdaf() {
-                                        Prio3Count => metrics
-                                            .aggregated_report_share_dimension_histogram
-                                            .record(1, &[KeyValue::new("type", "Prio3Count")]),
-
-                                        Prio3Sum { max_measurement } => metrics
-                                            .aggregated_report_share_dimension_histogram
-                                            .record(
-                                                max_measurement
-                                                    .checked_ilog2()
-                                                    .map(|v| v as u64 + 1)
-                                                    .unwrap_or(0),
-                                                &[KeyValue::new("type", "Prio3Sum")],
-                                            ),
-
-                                        Prio3SumVec {
-                                            length,
-                                            max_measurement,
-                                            ..
-                                        } => metrics
-                                            .aggregated_report_share_dimension_histogram
-                                            .record(
-                                                (length
-                                                    * max_measurement
-                                                        .checked_ilog2()
-                                                        .map(|v| v as usize + 1)
-                                                        .unwrap_or(0))
-                                                    as u64,
-                                                &[KeyValue::new("type", "Prio3SumVec")],
-                                            ),
-
-                                        Prio3SumVecField64MultiproofHmacSha256Aes128 {
-                                            length,
-                                            max_measurement,
-                                            ..
-                                        } => metrics
-                                            .aggregated_report_share_dimension_histogram
-                                            .record(
-                                                (length
-                                                    * max_measurement
-                                                        .checked_ilog2()
-                                                        .map(|v| v as usize + 1)
-                                                        .unwrap_or(0))
-                                                    as u64,
-                                                &[KeyValue::new(
-                                                    "type",
-                                                    "Prio3SumVecField64MultiproofHmacSha256Aes128",
-                                                )],
-                                            ),
-
-                                        Prio3Histogram { length, .. } => metrics
-                                            .aggregated_report_share_dimension_histogram
-                                            .record(
-                                                u64::try_from(*length).unwrap_or(u64::MAX),
-                                                &[KeyValue::new("type", "Prio3Histogram")],
-                                            ),
-
-                                        #[cfg(feature = "test-util")]
-                                        Fake { rounds: _ }
-                                        | FakeFailsVerifyInit
-                                        | FakeFailsVerifyStep => metrics
-                                            .aggregated_report_share_dimension_histogram
-                                            .record(0, &[KeyValue::new("type", "Fake")]),
-                                        _ => metrics
-                                            .aggregated_report_share_dimension_histogram
-                                            .record(0, &[KeyValue::new("type", "unknown")]),
-                                    }
-                                });
+                                if let Some(metrics) = &self.writer.metrics {
+                                    metrics.record();
+                                }
                             }
                             *batch_aggregation = merged_batch_aggregation
                         }
@@ -747,11 +659,11 @@ where
                                 ?err,
                                 "Couldn't update batch aggregation",
                             );
-                            self.writer.update_metrics(|metrics| {
+                            if let Some(metrics) = &self.writer.metrics {
                                 metrics
                                     .aggregate_step_failure_counter
                                     .add(1, &[KeyValue::new("type", ACCUMULATE_FAILURE)])
-                            });
+                            }
                             self.writer
                                 .task_aggregation_counters
                                 .increment_with_report_error(ReportError::VdafVerifyError);
@@ -778,10 +690,7 @@ where
             report_aggregations,
         } in self.by_aggregation_job.values_mut()
         {
-            if matches!(
-                aggregation_job.state(),
-                AggregationJobState::Finished | AggregationJobState::Abandoned
-            ) {
+            if aggregation_job.state().is_terminal() {
                 continue;
             }
 
@@ -796,10 +705,11 @@ where
 
     /// Update batch aggregation state based on aggregation job state.
     fn update_batch_aggregations_from_aggregation_jobs(&mut self) -> Result<(), Error> {
-        let aggregation_parameter = match self.writer.aggregation_parameter() {
-            Some(aggregation_parameter) => aggregation_parameter,
+        let aggregation_parameter = if let Some(ap) = self.writer.aggregation_parameter() {
+            ap
+        } else {
             // None means there are no aggregation jobs to write, so we can safely short-circuit.
-            None => return Ok(()),
+            return Ok(());
         };
 
         for (batch_identifier, by_aggregation_job_index) in &self.writer.by_batch_identifier_index {
@@ -812,7 +722,7 @@ where
                     (
                         Operation::Put,
                         BatchAggregation::new(
-                            *self.writer.task.id(),
+                            self.writer.task_id,
                             batch_identifier.clone(),
                             aggregation_parameter.clone(),
                             self.batch_aggregation_ord,
@@ -869,10 +779,7 @@ impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>>
         report_aggregation: ReportAggregation<SEED_SIZE, A>,
         output_share: Option<A::OutputShare>,
     ) -> Self {
-        assert!(
-            output_share.is_some()
-                == matches!(report_aggregation.state(), ReportAggregationState::Finished)
-        );
+        assert!(output_share.is_some() == report_aggregation.state().is_finished());
         Self {
             report_aggregation,
             output_share,
@@ -957,10 +864,7 @@ impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>> ReportAggregationUpd
     }
 
     fn is_failed(&self) -> bool {
-        matches!(
-            self.report_aggregation.state(),
-            ReportAggregationState::Failed { .. }
-        )
+        self.report_aggregation.state().is_failed()
     }
 
     fn with_failure(self, report_error: ReportError) -> Self {
@@ -1027,7 +931,7 @@ where
     }
 
     fn is_failed(&self) -> bool {
-        matches!(self.state(), ReportAggregationMetadataState::Failed { .. })
+        self.state().is_failed()
     }
 
     fn with_failure(self, report_error: ReportError) -> Self {
@@ -1101,5 +1005,83 @@ where
 
     fn borrow(&self) -> Cow<'_, RA::Borrowed> {
         self.as_ref().borrow()
+    }
+}
+
+/// Metrics for the aggregation job writer.
+#[derive(Clone)]
+pub struct AggregationJobWriterMetrics {
+    pub vdaf_instance: VdafInstance,
+    pub report_aggregation_success_counter: Counter<u64>,
+    pub aggregate_step_failure_counter: Counter<u64>,
+    pub aggregated_report_share_dimension_histogram: Histogram<u64>,
+}
+
+impl AggregationJobWriterMetrics {
+    fn record(&self) {
+        self.report_aggregation_success_counter.add(1, &[]);
+        // Bucket written reports by the size of their encoded
+        // measurement in field elements.
+        match self.vdaf_instance {
+            VdafInstance::Prio3Count => self
+                .aggregated_report_share_dimension_histogram
+                .record(1, &[KeyValue::new("type", "Prio3Count")]),
+
+            VdafInstance::Prio3Sum { max_measurement } => {
+                self.aggregated_report_share_dimension_histogram.record(
+                    max_measurement
+                        .checked_ilog2()
+                        .map(|v| v as u64 + 1)
+                        .unwrap_or(0),
+                    &[KeyValue::new("type", "Prio3Sum")],
+                )
+            }
+
+            VdafInstance::Prio3SumVec {
+                length,
+                max_measurement,
+                ..
+            } => self.aggregated_report_share_dimension_histogram.record(
+                (length
+                    * max_measurement
+                        .checked_ilog2()
+                        .map(|v| v as usize + 1)
+                        .unwrap_or(0)) as u64,
+                &[KeyValue::new("type", "Prio3SumVec")],
+            ),
+
+            VdafInstance::Prio3SumVecField64MultiproofHmacSha256Aes128 {
+                length,
+                max_measurement,
+                ..
+            } => self.aggregated_report_share_dimension_histogram.record(
+                (length
+                    * max_measurement
+                        .checked_ilog2()
+                        .map(|v| v as usize + 1)
+                        .unwrap_or(0)) as u64,
+                &[KeyValue::new(
+                    "type",
+                    "Prio3SumVecField64MultiproofHmacSha256Aes128",
+                )],
+            ),
+
+            VdafInstance::Prio3Histogram { length, .. } => {
+                self.aggregated_report_share_dimension_histogram.record(
+                    u64::try_from(length).unwrap_or(u64::MAX),
+                    &[KeyValue::new("type", "Prio3Histogram")],
+                )
+            }
+
+            #[cfg(feature = "test-util")]
+            VdafInstance::Fake { rounds: _ }
+            | VdafInstance::FakeFailsVerifyInit
+            | VdafInstance::FakeFailsVerifyStep => self
+                .aggregated_report_share_dimension_histogram
+                .record(0, &[KeyValue::new("type", "Fake")]),
+            _ => self
+                .aggregated_report_share_dimension_histogram
+                .record(0, &[KeyValue::new("type", "unknown")]),
+        }
     }
 }

@@ -533,7 +533,7 @@ impl AggregationJobCreator {
                     // reports from the next batch.
                     let mut aggregation_job_writer =
                         AggregationJobWriter::<SEED_SIZE, _, _, InitialWrite, _>::new(
-                            Arc::new(task.clone()),
+                            *task.id(),
                             batch_aggregation_shard_count,
                             None,
                             TaskAggregationCounter::default(),
@@ -732,7 +732,7 @@ impl AggregationJobCreator {
                     for (aggregation_param, report_ids_and_times) in result_map {
                         let mut aggregation_job_writer =
                             AggregationJobWriter::<SEED_SIZE, _, _, InitialWrite, _>::new(
-                                Arc::new(task.clone()),
+                                *task.id(),
                                 batch_aggregation_shard_count,
                                 None,
                                 TaskAggregationCounter::default(),
@@ -830,7 +830,7 @@ impl AggregationJobCreator {
                         .await?;
 
                     let mut aggregation_job_writer = AggregationJobWriter::new(
-                        Arc::new(task.clone()),
+                        *task.id(),
                         batch_aggregation_shard_count,
                         None,
                         TaskAggregationCounter::default(),
