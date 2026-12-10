@@ -3228,7 +3228,7 @@ impl VdafOps {
                     let mut jobs = B::collection_jobs_intersecting_query(
                         tx,
                         vdaf.as_ref(),
-                        &task,
+                        *task.id(),
                         req.query(),
                     )
                     .await?;
@@ -3279,18 +3279,22 @@ impl VdafOps {
                     // We found no collection jobs matching the query. Assign a batch identifier and
                     // create a new collection job.
                     debug!(collect_request = ?req, "Cache miss, creating new collection job");
-                    let collection_identifier =
-                        B::batch_identifier_for_query(tx, &task, req.query())
-                            .await?
-                            .ok_or_else(|| {
-                                datastore::Error::User(
-                                    Error::BatchInvalid(
-                                        *task.id(),
-                                        "no batch ready for collection".to_string(),
-                                    )
-                                    .into(),
-                                )
-                            })?;
+                    let collection_identifier = B::batch_identifier_for_query(
+                        tx,
+                        *task.id(),
+                        req.query(),
+                        task.min_batch_size(),
+                    )
+                    .await?
+                    .ok_or_else(|| {
+                        datastore::Error::User(
+                            Error::BatchInvalid(
+                                *task.id(),
+                                "no batch ready for collection".to_string(),
+                            )
+                            .into(),
+                        )
+                    })?;
 
                     // Check that the batch interval is valid for the task
                     // https://www.ietf.org/archive/id/draft-ietf-ppm-dap-16.html#section-4.7.1
@@ -3302,7 +3306,7 @@ impl VdafOps {
                     }
 
                     let report_count =
-                        B::count_client_reports(tx, &task, &collection_identifier).await?;
+                        B::count_client_reports(tx, *task.id(), &collection_identifier).await?;
 
                     // Batch size must be validated while handling CollectReq and hence before
                     // creating a collection job.
@@ -3891,7 +3895,7 @@ impl VdafOps {
                     let mut jobs = B::aggregate_share_jobs_intersecting_batch_identifier(
                         tx,
                         vdaf.as_ref(),
-                        &task,
+                        *task.id(),
                         req.batch_selector().batch_identifier(),
                     )
                     .await?;

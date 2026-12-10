@@ -10,7 +10,6 @@ use janus_messages::{
 use crate::{
     AsyncAggregator,
     datastore::{self, Transaction, models::BatchAggregation},
-    task::AggregatorTask,
 };
 
 #[async_trait]
@@ -122,8 +121,9 @@ pub trait CollectableBatchMode: AccumulableBatchMode {
     /// Retrieves the batch identifier for a given query.
     async fn batch_identifier_for_query(
         tx: &Transaction<'_>,
-        task: &AggregatorTask,
+        task_id: TaskId,
         query: &Query<Self>,
+        min_batch_size: u64,
     ) -> Result<Option<Self::BatchIdentifier>, datastore::Error>;
 
     /// Returns whether the Leader-chosen batch identifier is consistent with the Collector's
@@ -148,7 +148,7 @@ pub trait CollectableBatchMode: AccumulableBatchMode {
     /// they have been aggregated or not.
     async fn count_client_reports(
         tx: &Transaction,
-        task: &AggregatorTask,
+        task_id: TaskId,
         collection_identifier: &Self::BatchIdentifier,
     ) -> Result<u64, datastore::Error>;
 
@@ -228,8 +228,9 @@ impl CollectableBatchMode for TimeInterval {
 
     async fn batch_identifier_for_query(
         _: &Transaction<'_>,
-        _: &AggregatorTask,
+        _: TaskId,
         query: &Query<Self>,
+        _min_batch_size: u64,
     ) -> Result<Option<Self::BatchIdentifier>, datastore::Error> {
         Ok(Some(*query.batch_interval()))
     }
@@ -257,10 +258,10 @@ impl CollectableBatchMode for TimeInterval {
 
     async fn count_client_reports(
         tx: &Transaction,
-        task: &AggregatorTask,
+        task_id: TaskId,
         batch_interval: &Self::BatchIdentifier,
     ) -> Result<u64, datastore::Error> {
-        tx.count_client_reports_for_interval(task.id(), batch_interval)
+        tx.count_client_reports_for_interval(&task_id, batch_interval)
             .await
     }
 }
@@ -304,10 +305,11 @@ impl CollectableBatchMode for LeaderSelected {
 
     async fn batch_identifier_for_query(
         tx: &Transaction<'_>,
-        task: &AggregatorTask,
+        task_id: TaskId,
         _: &Query<Self>,
+        min_batch_size: u64,
     ) -> Result<Option<Self::BatchIdentifier>, datastore::Error> {
-        tx.acquire_outstanding_batch_with_report_count(task.id(), task.min_batch_size())
+        tx.acquire_outstanding_batch_with_report_count(&task_id, min_batch_size)
             .await
     }
 
@@ -329,10 +331,10 @@ impl CollectableBatchMode for LeaderSelected {
 
     async fn count_client_reports(
         tx: &Transaction,
-        task: &AggregatorTask,
+        task_id: TaskId,
         batch_id: &Self::BatchIdentifier,
     ) -> Result<u64, datastore::Error> {
-        tx.count_client_reports_for_batch_id(task.id(), batch_id)
+        tx.count_client_reports_for_batch_id(&task_id, batch_id)
             .await
     }
 }
