@@ -1041,6 +1041,22 @@ impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>> ReportAggregationSta
         matches!(self, Self::Finished)
     }
 
+    pub fn is_leader_init(&self) -> bool {
+        matches!(self, Self::LeaderInit { .. })
+    }
+
+    pub fn is_leader_continue(&self) -> bool {
+        matches!(self, Self::LeaderContinue { .. })
+    }
+
+    pub fn is_helper_init_processing(&self) -> bool {
+        matches!(self, Self::HelperInitProcessing { .. })
+    }
+
+    pub fn is_helper_continue_processing(&self) -> bool {
+        matches!(self, Self::HelperContinueProcessing { .. })
+    }
+
     /// Returns the encoded values for the various messages which might be included in a
     /// ReportAggregationState. The order of returned values is verification state, verification
     /// message, output share, transition error.

@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     collections::HashSet,
     panic,
     sync::Arc,
@@ -331,27 +330,18 @@ where
                 ReportAggregationState::LeaderContinue { .. } => saw_continue = true,
                 ReportAggregationState::LeaderPollInit { .. }
                 | ReportAggregationState::LeaderPollContinue { .. } => saw_poll = true,
-                ReportAggregationState::HelperInitProcessing { .. } => {
-                    return Err(Error::Internal(
-                        "Leader encountered unexpected ReportAggregationState::HelperInitProcessing"
-                            .into()
-                    ));
-                }
-                ReportAggregationState::HelperContinue { .. } => {
-                    return Err(Error::Internal(
-                        "Leader encountered unexpected ReportAggregationState::HelperContinue"
-                            .into(),
-                    ));
-                }
-                ReportAggregationState::HelperContinueProcessing { .. } => {
-                    return Err(Error::Internal(
-                        "Leader encountered unexpected ReportAggregationState::HelperContinueProcessing"
-                            .into()
-                    ));
-                }
-
                 ReportAggregationState::Finished => saw_finished = true,
                 ReportAggregationState::Failed { .. } => (), // ignore failed aggregations
+                // Impossible helper states
+                s => {
+                    return Err(Error::Internal(
+                        format!(
+                            "Leader encountered unexpected ReportAggregationState::{}",
+                            s.state_name()
+                        )
+                        .into(),
+                    ));
+                }
             }
         }
         match (saw_init, saw_continue, saw_poll, saw_finished) {
@@ -396,9 +386,10 @@ where
 
             _ => Err(Error::Internal(
                 format!(
-                    "unexpected combination of report aggregation states (saw_init = {saw_init}, \
-                saw_continue = {saw_continue}, saw_poll = {saw_poll}, \
-                saw_finished = {saw_finished})",
+                    "unexpected combination of report aggregation states (saw_init = {saw_init},
+                    saw_continue = {saw_continue}, saw_poll = {saw_poll},
+                    saw_finished = {saw_finished}, aggregation_job.id = {:?})",
+                    aggregation_job.id(),
                 )
                 .into(),
             )),
@@ -422,12 +413,7 @@ where
         // Only process non-failed report aggregations.
         let report_aggregations: Vec<_> = report_aggregations
             .into_iter()
-            .filter(|report_aggregation| {
-                matches!(
-                    report_aggregation.state(),
-                    &ReportAggregationState::LeaderInit { .. }
-                )
-            })
+            .filter(|ra| ra.state().is_leader_init())
             .collect();
         let report_aggregation_count = report_aggregations.len();
 
@@ -459,147 +445,147 @@ where
 
                 // Compute report shares to send to helper, and decrypt our input shares &
                 // initialize verification state.
-                report_aggregations.into_par_iter().try_for_each(
-                    |report_aggregation| {
+                report_aggregations
+                    .into_par_iter()
+                    .try_for_each(|report_aggregation| {
                         let _entered = span.enter();
 
-                    // Extract report data from the report aggregation state.
-                    let (
-                        public_extensions,
-                        public_share,
-                        leader_private_extensions,
-                        leader_input_share,
-                        helper_encrypted_input_share,
-                    ) = match report_aggregation.state() {
-                        ReportAggregationState::LeaderInit {
+                        // Extract report data from the report aggregation state.
+                        let ReportAggregationState::LeaderInit {
                             public_extensions,
                             public_share,
                             leader_private_extensions,
                             leader_input_share,
                             helper_encrypted_input_share,
-                        } => (
-                            public_extensions,
-                            public_share,
-                            leader_private_extensions,
-                            leader_input_share,
-                            helper_encrypted_input_share,
-                        ),
+                        } = report_aggregation.state()
+                        else {
+                            // Panic safety: this can't happen because we filter to only
+                            // LeaderInit-state report aggregations before this loop.
+                            panic!(
+                                "Unexpected report aggregation state: {:?}",
+                                report_aggregation.state()
+                            );
+                        };
 
-                        // Panic safety: this can't happen because we filter to only
-                        // LeaderInit-state report aggregations before this loop.
-                        _ => panic!(
-                            "Unexpected report aggregation state: {:?}",
-                            report_aggregation.state()
-                        ),
-                    };
-
-                    // Public extensions must be in strictly increasing order of extension type
-                    // (DAP-18 §4.4.3); private extensions are validated when the plaintext input
-                    // share is decoded.
-                    if !extensions_are_strictly_increasing(public_extensions) {
-                        debug!(
-                            report_id = %report_aggregation.report_id(),
-                            "Received report with unsorted public extensions"
-                        );
-                        aggregate_step_failure_counter
-                            .add(1, &[KeyValue::new("type", UNSORTED_EXTENSION)]);
-                        return ra_sender.send(WritableReportAggregation::new(
-                            report_aggregation.with_state(ReportAggregationState::Failed {
-                                report_error: ReportError::InvalidMessage,
-                            }),
-                            None,
-                        )).map_err(|_| ());
-                    }
-
-                    // Check for repeated extensions.
-                    let mut extension_types = HashSet::new();
-                    if !leader_private_extensions
-                        .iter()
-                        .chain(public_extensions)
-                        .all(|extension| extension_types.insert(extension.extension_type()))
-                    {
-                        debug!(
-                            report_id = %report_aggregation.report_id(),
-                            "Received report with duplicate extensions"
-                        );
-                        aggregate_step_failure_counter
-                            .add(1, &[KeyValue::new("type", DUPLICATE_EXTENSION)]);
-                        return ra_sender.send(WritableReportAggregation::new(
-                            report_aggregation.with_state(ReportAggregationState::Failed {
-                                report_error: ReportError::InvalidMessage,
-                            }),
-                            None,
-                        )).map_err(|_| ());
-                    }
-
-                    // Initialize the leader's verification state from the input share.
-                    let public_share_bytes = match public_share.get_encoded() {
-                        Ok(public_share_bytes) => public_share_bytes,
-                        Err(err) => {
-                            debug!(report_id = %report_aggregation.report_id(), ?err, "Could not encode public share");
+                        // Public extensions must be in strictly increasing order of extension type
+                        // (DAP-18 §4.4.3); private extensions are validated when the plaintext
+                        // input share is decoded.
+                        if !extensions_are_strictly_increasing(public_extensions) {
+                            debug!(
+                                report_id = %report_aggregation.report_id(),
+                                "Received report with unsorted public extensions"
+                            );
                             aggregate_step_failure_counter
-                                .add(1, &[KeyValue::new("type", PUBLIC_SHARE_ENCODE_FAILURE)]);
-                            return ra_sender.send(WritableReportAggregation::new(
-                                report_aggregation.with_state(ReportAggregationState::Failed {
-                                    report_error: ReportError::InvalidMessage,
-                                }),
-                                None,
-                            )).map_err(|_| ());
+                                .add(1, &[KeyValue::new("type", UNSORTED_EXTENSION)]);
+                            return ra_sender
+                                .send(report_aggregation.with_state(
+                                    ReportAggregationState::Failed {
+                                        report_error: ReportError::InvalidMessage,
+                                    },
+                                ))
+                                .map_err(|_| ());
                         }
-                    };
 
-                    match trace_span!("VDAF verification (leader initialization)").in_scope(|| {
-                        vdaf.leader_initialized(
-                            verify_key.as_bytes(),
-                            &ctx,
-                            aggregation_job.aggregation_parameter(),
-                            // DAP report ID is used as VDAF nonce
-                            report_aggregation.report_id().as_ref(),
-                            public_share,
-                            leader_input_share,
-                        )
-                        .map_err(|ping_pong_error| {
-                            handle_ping_pong_error(
-                                &task_id,
-                                Role::Leader,
-                                report_aggregation.report_id(),
-                                ping_pong_error,
-                                &aggregate_step_failure_counter,
-                            )
-                        })
-                    }) {
-                        // Initialization succeeded. Store the new state and send the message to the
-                        // helper.
-                        Ok(Continued { message, verifier_state }) => {
-                            pi_and_sa_sender.send((
-                                report_aggregation.ord(),
-                                VerifyInit::new(
-                                    ReportShare::new(
-                                        ReportMetadata::new(
-                                            *report_aggregation.report_id(),
-                                            *report_aggregation.time(),
-                                            public_extensions.clone(),
+                        // Check for repeated extensions.
+                        let mut extension_types = HashSet::new();
+                        if !leader_private_extensions
+                            .iter()
+                            .chain(public_extensions)
+                            .all(|extension| extension_types.insert(extension.extension_type()))
+                        {
+                            debug!(
+                                report_id = %report_aggregation.report_id(),
+                                "Received report with duplicate extensions"
+                            );
+                            aggregate_step_failure_counter
+                                .add(1, &[KeyValue::new("type", DUPLICATE_EXTENSION)]);
+                            return ra_sender
+                                .send(report_aggregation.with_state(
+                                    ReportAggregationState::Failed {
+                                        report_error: ReportError::InvalidMessage,
+                                    },
+                                ))
+                                .map_err(|_| ());
+                        }
+
+                        // Initialize the leader's verification state from the input share.
+                        let public_share_bytes = match public_share.get_encoded() {
+                            Ok(public_share_bytes) => public_share_bytes,
+                            Err(err) => {
+                                debug!(
+                                    report_id = %report_aggregation.report_id(),
+                                    ?err,
+                                    "Could not encode public share",
+                                );
+                                aggregate_step_failure_counter
+                                    .add(1, &[KeyValue::new("type", PUBLIC_SHARE_ENCODE_FAILURE)]);
+                                return ra_sender
+                                    .send(report_aggregation.with_state(
+                                        ReportAggregationState::Failed {
+                                            report_error: ReportError::InvalidMessage,
+                                        },
+                                    ))
+                                    .map_err(|_| ());
+                            }
+                        };
+
+                        match trace_span!("VDAF verification (leader initialization)").in_scope(
+                            || {
+                                vdaf.leader_initialized(
+                                    verify_key.as_bytes(),
+                                    &ctx,
+                                    aggregation_job.aggregation_parameter(),
+                                    // DAP report ID is used as VDAF nonce
+                                    report_aggregation.report_id().as_ref(),
+                                    public_share,
+                                    leader_input_share,
+                                )
+                                .map_err(|ping_pong_error| {
+                                    handle_ping_pong_error(
+                                        &task_id,
+                                        Role::Leader,
+                                        report_aggregation.report_id(),
+                                        ping_pong_error,
+                                        &aggregate_step_failure_counter,
+                                    )
+                                })
+                            },
+                        ) {
+                            // Initialization succeeded. Store the new state and send the message
+                            // to the helper.
+                            Ok(Continued {
+                                message,
+                                verifier_state,
+                            }) => pi_and_sa_sender
+                                .send((
+                                    report_aggregation.ord(),
+                                    VerifyInit::new(
+                                        ReportShare::new(
+                                            ReportMetadata::new(
+                                                *report_aggregation.report_id(),
+                                                *report_aggregation.time(),
+                                                public_extensions.clone(),
+                                            ),
+                                            public_share_bytes,
+                                            helper_encrypted_input_share.clone(),
                                         ),
-                                        public_share_bytes,
-                                        helper_encrypted_input_share.clone(),
+                                        message.clone(),
                                     ),
-                                    message.clone(),
-                                ),
-                                SteppedAggregation::new(
-                                    report_aggregation,
-                                    Either::VerifyState(verifier_state),
-                                ),
-                            )).map_err(|_| ())
+                                    SteppedAggregation::new(
+                                        report_aggregation,
+                                        Either::VerifyState(verifier_state),
+                                    ),
+                                ))
+                                .map_err(|_| ()),
+                            Err(report_error) => {
+                                ra_sender
+                                    .send(report_aggregation.with_state(
+                                        ReportAggregationState::Failed { report_error },
+                                    ))
+                                    .map_err(|_| ())
+                            }
                         }
-                        Err(report_error) => {
-                            ra_sender.send(WritableReportAggregation::new(
-                                report_aggregation
-                                    .with_state(ReportAggregationState::Failed { report_error }),
-                                None,
-                            )).map_err(|_| ())
-                        }
-                    }
-                })
+                    })
             }
         });
 
@@ -728,12 +714,7 @@ where
         // Only process non-failed report aggregations.
         let report_aggregations: Vec<_> = report_aggregations
             .into_iter()
-            .filter(|report_aggregation| {
-                matches!(
-                    report_aggregation.state(),
-                    &ReportAggregationState::LeaderContinue { .. }
-                )
-            })
+            .filter(|ra| ra.state().is_leader_continue())
             .collect();
         let report_aggregation_count = report_aggregations.len();
 
@@ -764,14 +745,15 @@ where
                     .try_for_each(|report_aggregation| {
                         let _entered = span.enter();
 
-                        let continuation = match report_aggregation.state() {
-                            ReportAggregationState::LeaderContinue { continuation } => continuation,
+                        let ReportAggregationState::LeaderContinue { continuation } =
+                            report_aggregation.state()
+                        else {
                             // Panic safety: this can't happen because we filter to only
                             // LeaderContinue-state report aggregations before this loop.
-                            _ => panic!(
+                            panic!(
                                 "Unexpected report aggregation state: {:?}",
                                 report_aggregation.state()
-                            ),
+                            );
                         };
 
                         let (message, either) =
@@ -798,11 +780,8 @@ where
                                         &aggregate_step_failure_counter,
                                     );
                                     return ra_sender
-                                        .send(WritableReportAggregation::new(
-                                            report_aggregation.with_state(
-                                                ReportAggregationState::Failed { report_error },
-                                            ),
-                                            None,
+                                        .send(report_aggregation.with_state(
+                                            ReportAggregationState::Failed { report_error },
                                         ))
                                         .map_err(|_| ());
                                 }
@@ -1016,7 +995,7 @@ where
         task: AggregatorTask,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         stepped_aggregations: Vec<SteppedAggregation<SEED_SIZE, A>>,
-        report_aggregations_to_write: Vec<WritableReportAggregation<SEED_SIZE, A>>,
+        report_aggregations_to_write: Vec<ReportAggregation<SEED_SIZE, A>>,
         retry_after: Option<&RetryAfter>,
         helper_resp: Option<AggregationJobResp>,
     ) -> Result<(), Error> {
@@ -1063,15 +1042,16 @@ where
         task: AggregatorTask,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         stepped_aggregations: Vec<SteppedAggregation<SEED_SIZE, A>>,
-        mut report_aggregations_to_write: Vec<WritableReportAggregation<SEED_SIZE, A>>,
+        report_aggregations_to_write: Vec<ReportAggregation<SEED_SIZE, A>>,
         retry_after: Option<&RetryAfter>,
     ) -> Result<(), Error> {
         let task_aggregation_counters = TaskAggregationCounter::default();
         // The leader sent either an init or continue request to the helper, and it indicated that
         // it would defer processing. Any non-failed report aggregations are transitioned to a
         // polling state, allowing them to be polled when the aggregation job is next picked up.
-        report_aggregations_to_write.extend(stepped_aggregations.into_iter().map(
-            |stepped_aggregation| {
+        let report_aggregations_to_write: Vec<_> = report_aggregations_to_write
+            .into_iter()
+            .chain(stepped_aggregations.into_iter().map(|stepped_aggregation| {
                 let polling_state = match (
                     stepped_aggregation.report_aggregation.state(),
                     stepped_aggregation.leader_state_or_output_share,
@@ -1093,37 +1073,33 @@ where
                     // Other state transitions are impossible
                     s => panic!("cannot transition to polling state from state {s:?}"),
                 };
-                WritableReportAggregation::new(
-                    stepped_aggregation
-                        .report_aggregation
-                        .with_state(polling_state),
-                    // Even if we have recovered an output share (i.e.,
-                    // `stepped_aggregation.leader_state` is Finished), we don't include it here:
-                    // we aren't done with aggregation until we receive a
-                    // response from the Helper, so it would be incorrect to
-                    // merge the results into the batch aggregations at
-                    // this point.
-                    None,
-                )
-            },
-        ));
+                stepped_aggregation
+                    .report_aggregation
+                    .with_state(polling_state)
+            }))
+            // Even if we have recovered an output share (i.e., `stepped_aggregation.leader_state`
+            // is Finished), we don't include it here: we aren't done with aggregation until we
+            // receive a response from the Helper, so it would be incorrect to merge the results
+            // into the batch aggregations at this point.
+            .map(|ra| WritableReportAggregation::new(ra, None))
+            .collect();
 
         // Write everything back to storage.
-        let task_id = *task.id();
-        let mut aggregation_job_writer =
-            AggregationJobWriter::<SEED_SIZE, _, _, UpdateWrite, _>::new(
-                *task.id(),
-                self.batch_aggregation_shard_count,
-                Some(AggregationJobWriterMetrics {
-                    vdaf_instance: task.vdaf().clone(),
-                    report_aggregation_success_counter: self.aggregation_success_counter.clone(),
-                    aggregate_step_failure_counter: self.aggregate_step_failure_counter.clone(),
-                    aggregated_report_share_dimension_histogram: self
-                        .aggregated_report_share_dimension_histogram
-                        .clone(),
-                }),
-                task_aggregation_counters.clone(),
-            );
+        let metrics = AggregationJobWriterMetrics {
+            vdaf_instance: task.vdaf().clone(),
+            report_aggregation_success_counter: self.aggregation_success_counter.clone(),
+            aggregate_step_failure_counter: self.aggregate_step_failure_counter.clone(),
+            aggregated_report_share_dimension_histogram: self
+                .aggregated_report_share_dimension_histogram
+                .clone(),
+        };
+
+        let mut aggregation_job_writer = AggregationJobWriter::<SEED_SIZE, B, A, UpdateWrite>::new(
+            *task.id(),
+            self.batch_aggregation_shard_count,
+            Some(metrics),
+            task_aggregation_counters.clone(),
+        );
         aggregation_job_writer.put(aggregation_job, report_aggregations_to_write)?;
         let aggregation_job_writer = Arc::new(aggregation_job_writer);
 
@@ -1133,13 +1109,13 @@ where
             .unwrap_or(self.default_async_poll_interval);
         datastore
             .run_tx("process_response_from_helper_processing", |tx| {
-                let aggregation_job_writer = Arc::clone(&aggregation_job_writer);
                 let vdaf = vdaf.clone();
+                let aggregation_job_writer = Arc::clone(&aggregation_job_writer);
                 let lease = lease.clone();
 
                 Box::pin(async move {
                     try_join!(
-                        aggregation_job_writer.write(tx, Arc::new(vdaf)),
+                        aggregation_job_writer.write(&vdaf, tx),
                         tx.release_aggregation_job(&lease, Some(&retry_after)),
                     )?;
                     Ok(())
@@ -1150,7 +1126,7 @@ where
         write_task_aggregation_counter(
             datastore,
             self.task_counter_shard_count,
-            task_id,
+            *task.id(),
             task_aggregation_counters,
         );
 
@@ -1169,13 +1145,20 @@ where
         task: AggregatorTask,
         aggregation_job: AggregationJob<SEED_SIZE, B, A>,
         stepped_aggregations: Vec<SteppedAggregation<SEED_SIZE, A>>,
-        mut report_aggregations_to_write: Vec<WritableReportAggregation<SEED_SIZE, A>>,
+        report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
         verify_resps: Vec<VerifyResp>,
     ) -> Result<(), Error> {
         // Handle response, computing the new report aggregations to be stored.
         let task_aggregation_counters = TaskAggregationCounter::default();
         let expected_report_aggregation_count =
-            report_aggregations_to_write.len() + stepped_aggregations.len();
+            report_aggregations.len() + stepped_aggregations.len();
+
+        // None of these report shares finished, and thus they have no output shares.
+        let mut report_aggregations_to_write = report_aggregations
+            .into_iter()
+            .map(|report_aggregation| WritableReportAggregation::new(report_aggregation, None))
+            .collect();
+
         if stepped_aggregations.len() != verify_resps.len() {
             return Err(Error::Internal(
                 "missing, duplicate, out-of-order, or unexpected verify steps in response".into(),
@@ -1381,37 +1364,34 @@ where
         );
 
         // Write everything back to storage.
-        let task_id = *task.id();
-        let mut aggregation_job_writer =
-            AggregationJobWriter::<SEED_SIZE, _, _, UpdateWrite, _>::new(
-                *task.id(),
-                self.batch_aggregation_shard_count,
-                Some(AggregationJobWriterMetrics {
-                    vdaf_instance: task.vdaf().clone(),
-                    report_aggregation_success_counter: self.aggregation_success_counter.clone(),
-                    aggregate_step_failure_counter: self.aggregate_step_failure_counter.clone(),
-                    aggregated_report_share_dimension_histogram: self
-                        .aggregated_report_share_dimension_histogram
-                        .clone(),
-                }),
-                task_aggregation_counters.clone(),
-            );
+        let metrics = AggregationJobWriterMetrics {
+            vdaf_instance: task.vdaf().clone(),
+            report_aggregation_success_counter: self.aggregation_success_counter.clone(),
+            aggregate_step_failure_counter: self.aggregate_step_failure_counter.clone(),
+            aggregated_report_share_dimension_histogram: self
+                .aggregated_report_share_dimension_histogram
+                .clone(),
+        };
         let new_step = aggregation_job.step().increment();
-        aggregation_job_writer.put(
-            aggregation_job.with_step(new_step),
-            report_aggregations_to_write,
-        )?;
+        let aggregation_job = aggregation_job.with_step(new_step);
+        let mut aggregation_job_writer = AggregationJobWriter::<SEED_SIZE, B, A, UpdateWrite>::new(
+            *task.id(),
+            self.batch_aggregation_shard_count,
+            Some(metrics),
+            task_aggregation_counters.clone(),
+        );
+        aggregation_job_writer.put(aggregation_job, report_aggregations_to_write)?;
         let aggregation_job_writer = Arc::new(aggregation_job_writer);
 
         datastore
             .run_tx("process_response_from_helper_finished", |tx| {
-                let aggregation_job_writer = Arc::clone(&aggregation_job_writer);
                 let vdaf = vdaf.clone();
+                let aggregation_job_writer = Arc::clone(&aggregation_job_writer);
                 let lease = lease.clone();
 
                 Box::pin(async move {
                     try_join!(
-                        aggregation_job_writer.write(tx, Arc::new(vdaf)),
+                        aggregation_job_writer.write(&vdaf, tx,),
                         tx.release_aggregation_job(&lease, None),
                     )?;
                     Ok(())
@@ -1422,7 +1402,7 @@ where
         write_task_aggregation_counter(
             datastore,
             self.task_counter_shard_count,
-            task_id,
+            *task.id(),
             task_aggregation_counters,
         );
 
@@ -1454,11 +1434,12 @@ where
                 ReportAggregationState::HelperContinueProcessing { .. } => saw_continue = true,
                 ReportAggregationState::Finished => saw_finished = true,
                 ReportAggregationState::Failed { .. } => continue, // ignore failed aggregations
-                _ => {
+                // Impossible leader states
+                s => {
                     return Err(Error::Internal(
                         format!(
                             "Helper encountered unexpected ReportAggregationState::{}",
-                            report_aggregation.state().state_name()
+                            s.state_name()
                         )
                         .into(),
                     ));
@@ -1496,8 +1477,10 @@ where
 
             _ => Err(Error::Internal(
                 format!(
-                    "unexpected combination of report aggregation states (saw_init = {saw_init}, \
-                saw_continue = {saw_continue}, saw_finished = {saw_finished})",
+                    "unexpected combination of report aggregation states (saw_init = {saw_init},
+                    saw_continue = {saw_continue}, saw_finished = {saw_finished},
+                    aggregation_job.id = {:?})",
+                    aggregation_job.id(),
                 )
                 .into(),
             )),
@@ -1521,35 +1504,28 @@ where
         // Only process report aggregations in the HelperInitProcessing state.
         let report_aggregations = report_aggregations
             .into_iter()
-            .filter(|ra| {
-                matches!(
-                    ra.state(),
-                    ReportAggregationState::HelperInitProcessing { .. }
-                )
-            })
+            .filter(|ra| ra.state().is_helper_init_processing())
             .collect();
 
         let task_aggregation_counters = TaskAggregationCounter::default();
 
         // Compute the next aggregation step.
         let aggregation_job = aggregation_job.with_state(AggregationJobState::AwaitingRequest);
-        let report_aggregations = Arc::new(
-            compute_helper_aggregate_init(
-                datastore.clock(),
-                hpke_keypairs,
-                &vdaf,
-                AggregateInitMetrics::new(
-                    self.aggregate_step_failure_counter.clone(),
-                    self.early_report_clock_skew_histogram.clone(),
-                    self.past_report_clock_skew_histogram.clone(),
-                    self.keypair_use_counter.clone(),
-                ),
-                &task,
-                aggregation_job.aggregation_parameter(),
-                report_aggregations,
-            )
-            .await?,
-        );
+        let report_aggregations = compute_helper_aggregate_init(
+            datastore.clock(),
+            hpke_keypairs,
+            &vdaf,
+            AggregateInitMetrics::new(
+                self.aggregate_step_failure_counter.clone(),
+                self.early_report_clock_skew_histogram.clone(),
+                self.past_report_clock_skew_histogram.clone(),
+                self.keypair_use_counter.clone(),
+            ),
+            &task,
+            aggregation_job.aggregation_parameter(),
+            report_aggregations,
+        )
+        .await?;
 
         // Write results back to datastore.
         let metrics = AggregationJobWriterMetrics {
@@ -1561,35 +1537,26 @@ where
                 .clone(),
         };
 
+        let mut aggregation_job_writer = AggregationJobWriter::<SEED_SIZE, B, A, UpdateWrite>::new(
+            *task.id(),
+            self.batch_aggregation_shard_count,
+            Some(metrics),
+            task_aggregation_counters.clone(),
+        );
+        aggregation_job_writer.put(aggregation_job, report_aggregations)?;
+        let aggregation_job_writer = Arc::new(aggregation_job_writer);
+
         datastore
             .run_tx("aggregate_init_driver_write", |tx| {
+                let aggregation_job_writer = Arc::clone(&aggregation_job_writer);
                 let vdaf = vdaf.clone();
                 let lease = lease.clone();
-                let task = task.clone();
-                let metrics = metrics.clone();
-                let task_aggregation_counters = task_aggregation_counters.clone();
-                let aggregation_job = aggregation_job.clone();
-                let report_aggregations = Arc::clone(&report_aggregations);
-                let batch_aggregation_shard_count = self.batch_aggregation_shard_count;
 
                 Box::pin(async move {
-                    // Write aggregation job, report aggregations, and batch aggregations.
-                    let report_aggregations =
-                        report_aggregations.iter().map(Cow::Borrowed).collect();
-
-                    let mut aggregation_job_writer =
-                        AggregationJobWriter::<SEED_SIZE, _, _, UpdateWrite, _>::new(
-                            *task.id(),
-                            batch_aggregation_shard_count,
-                            Some(metrics),
-                            task_aggregation_counters,
-                        );
-                    aggregation_job_writer.put(aggregation_job, report_aggregations)?;
                     try_join!(
-                        aggregation_job_writer.write(tx, Arc::new(vdaf)),
+                        aggregation_job_writer.write(&vdaf, tx),
                         tx.release_aggregation_job(&lease, None),
-                    )?;
-                    Ok(())
+                    )
                 })
             })
             .await?;
@@ -1620,12 +1587,7 @@ where
         // Only process report aggregations in the HelperContinueProcessing state.
         let report_aggregations = report_aggregations
             .into_iter()
-            .filter(|ra| {
-                matches!(
-                    ra.state(),
-                    ReportAggregationState::HelperContinueProcessing { .. }
-                )
-            })
+            .filter(|ra| ra.state().is_helper_continue_processing())
             .collect();
 
         let task_aggregation_counters = TaskAggregationCounter::default();
@@ -1654,31 +1616,24 @@ where
                 .clone(),
         };
 
+        let mut aggregation_job_writer = AggregationJobWriter::<SEED_SIZE, B, A, UpdateWrite>::new(
+            *task.id(),
+            self.batch_aggregation_shard_count,
+            Some(metrics),
+            task_aggregation_counters.clone(),
+        );
+        aggregation_job_writer.put(aggregation_job, report_aggregations)?;
+        let aggregation_job_writer = Arc::new(aggregation_job_writer);
+
         datastore
             .run_tx("aggregate_continue_driver_write", |tx| {
+                let aggregation_job_writer = Arc::clone(&aggregation_job_writer);
                 let vdaf = vdaf.clone();
                 let lease = lease.clone();
-                let task = task.clone();
-                let metrics = metrics.clone();
-                let aggregation_job = aggregation_job.clone();
-                let report_aggregations = report_aggregations.clone();
-                let task_aggregation_counters = task_aggregation_counters.clone();
-                let batch_aggregation_shard_count = self.batch_aggregation_shard_count;
 
                 Box::pin(async move {
-                    let report_aggregations =
-                        report_aggregations.iter().map(Cow::Borrowed).collect();
-                    let mut aggregation_job_writer =
-                        AggregationJobWriter::<SEED_SIZE, _, _, UpdateWrite, _>::new(
-                            *task.id(),
-                            batch_aggregation_shard_count,
-                            Some(metrics),
-                            task_aggregation_counters,
-                        );
-                    aggregation_job_writer.put(aggregation_job, report_aggregations)?;
-
                     try_join!(
-                        aggregation_job_writer.write(tx, Arc::new(vdaf)),
+                        aggregation_job_writer.write(&vdaf, tx),
                         tx.release_aggregation_job(&lease, None),
                     )?;
                     Ok(())
@@ -1788,7 +1743,7 @@ where
                     let aggregator_auth_token = task.aggregator_auth_token().cloned();
 
                     let mut aggregation_job_writer =
-                        AggregationJobWriter::<SEED_SIZE, _, _, UpdateWrite, _>::new(
+                        AggregationJobWriter::<SEED_SIZE, B, A, UpdateWrite>::new(
                             *task.id(),
                             batch_aggregation_shard_count,
                             None,
@@ -1797,7 +1752,7 @@ where
                     aggregation_job_writer.put(aggregation_job, report_aggregations)?;
 
                     try_join!(
-                        aggregation_job_writer.write(tx, Arc::new(vdaf)),
+                        aggregation_job_writer.write(&vdaf, tx),
                         tx.release_aggregation_job(&lease, None),
                     )?;
 
