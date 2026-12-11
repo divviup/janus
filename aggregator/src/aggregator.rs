@@ -183,8 +183,12 @@ pub struct AggregatorMetrics {
 }
 
 impl AggregatorMetrics {
-    fn for_aggregation_job_writer(&self) -> AggregationJobWriterMetrics {
+    fn for_aggregation_job_writer(
+        &self,
+        vdaf_instance: VdafInstance,
+    ) -> AggregationJobWriterMetrics {
         AggregationJobWriterMetrics {
+            vdaf_instance,
             report_aggregation_success_counter: self.report_aggregation_success_counter.clone(),
             aggregate_step_failure_counter: self.aggregate_step_failure_counter.clone(),
             aggregated_report_share_dimension_histogram: self
@@ -2539,7 +2543,8 @@ impl VdafOps {
             .run_tx("aggregate_init_aggregator_write", |tx| {
                 let vdaf = Arc::clone(&vdaf);
                 let task = Arc::clone(&task);
-                let aggregation_job_writer_metrics = metrics.for_aggregation_job_writer();
+                let aggregation_job_writer_metrics =
+                    metrics.for_aggregation_job_writer(task.vdaf().clone());
                 let aggregation_job = Arc::clone(&aggregation_job);
                 let report_aggregations = Arc::clone(&report_aggregations);
                 let log_forbidden_mutations = log_forbidden_mutations.clone();
@@ -2596,7 +2601,7 @@ impl VdafOps {
                     // Write aggregation job, report aggregations, and batch aggregations.
                     let mut aggregation_job_writer =
                         AggregationJobWriter::<SEED_SIZE, _, _, InitialWrite, _>::new(
-                            task,
+                            *task.id(),
                             batch_aggregation_shard_count,
                             Some(aggregation_job_writer_metrics),
                             task_aggregation_counters,
@@ -3000,9 +3005,9 @@ impl VdafOps {
         let aggregation_job_id = *aggregation_job.id();
         let mut aggregation_job_writer =
             AggregationJobWriter::<SEED_SIZE, _, _, UpdateWrite, _>::new(
-                task,
+                *task.id(),
                 batch_aggregation_shard_count,
-                Some(metrics.for_aggregation_job_writer()),
+                Some(metrics.for_aggregation_job_writer(task.vdaf().clone())),
                 task_aggregation_counters,
             );
         aggregation_job_writer.put(aggregation_job, report_aggregations)?;
