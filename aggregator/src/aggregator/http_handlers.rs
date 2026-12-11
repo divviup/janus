@@ -858,7 +858,6 @@ impl TryFromConn for BodyBytes {
 #[cfg(feature = "test-util")]
 #[cfg_attr(docsrs, doc(cfg(feature = "test-util")))]
 pub mod test_util {
-    use crate::aggregator::test_util::default_aggregator_config;
     use janus_aggregator_core::{
         datastore::{
             models::HpkeKeyState,
@@ -878,6 +877,7 @@ pub mod test_util {
     use trillium_testing::{assert_headers, TestConn};
 
     use super::AggregatorHandlerBuilder;
+    use crate::aggregator::{test_util::default_aggregator_config, Aggregator};
 
     pub async fn take_response_body(test_conn: &mut TestConn) -> Vec<u8> {
         test_conn
@@ -905,6 +905,7 @@ pub mod test_util {
         pub clock: MockClock,
         pub ephemeral_datastore: EphemeralDatastore,
         pub datastore: Arc<Datastore<MockClock>>,
+        pub aggregator: Arc<Aggregator<MockClock>>,
         pub handler: Box<dyn Handler>,
         pub hpke_keypair: HpkeKeypair,
     }
@@ -932,28 +933,32 @@ pub mod test_util {
                 .await
                 .unwrap();
 
-            let handler = AggregatorHandlerBuilder::new(
+            let meter = noop_meter();
+            let builder = AggregatorHandlerBuilder::new(
                 datastore.clone(),
                 clock.clone(),
                 TestRuntime::default(),
-                &noop_meter(),
+                &meter,
                 default_aggregator_config(),
             )
             .await
             .unwrap()
             // Shake out any bugs with helper request queuing.
-            .with_helper_aggregation_request_queue(super::HelperAggregationRequestQueue {
-                depth: 16,
-                concurrency: 2,
-                timeout_ms: None,
-            })
-            .build()
-            .unwrap();
+            .with_helper_aggregation_request_queue(
+                super::HelperAggregationRequestQueue {
+                    depth: 16,
+                    concurrency: 2,
+                    timeout_ms: None,
+                },
+            );
+            let aggregator = builder.aggregator.clone();
+            let handler = builder.build().unwrap();
 
             Self {
                 clock,
                 ephemeral_datastore,
                 datastore,
+                aggregator,
                 handler: Box::new(handler),
                 hpke_keypair,
             }
