@@ -2184,26 +2184,41 @@ impl ToSql for SqlInterval {
 #[derive(
     Copy, Clone, Debug, Hash, PartialEq, Eq, ToSql, FromSql, Serialize, Deserialize, ValueEnum,
 )]
-#[postgres(name = "hpke_key_state", allow_mismatch)]
+#[postgres(name = "hpke_key_state")]
 #[serde(rename_all = "snake_case")]
 pub enum HpkeKeyState {
     /// The key should be advertised to DAP clients, and is a preferred key for new reports to be
-    /// encrypted with. The key should only be in this state if all Janus replicas have had
-    /// sufficient time to discover the key in at least the [`Self::Pending`] state.
+    /// encrypted with.
+    ///
+    /// The key should only be in this state if all Janus replicas have had sufficient time to
+    /// discover the key in at least the [`Self::Pending`] state.
     #[postgres(name = "ACTIVE")]
     Active,
+
     /// The key should not be advertised to DAP clients, but could be used for decrypting client
-    /// reports depending on when Janus replicas pick up the new key. New keys should be created in
-    /// this state and remain in this state for as long as it takes replicas to refresh their
-    /// caches of HPKE keys.
+    /// reports.
+    ///
+    /// New keys should be created in this state and remain in this state for as long as it takes
+    /// replicas to refresh their caches of HPKE keys.
     #[postgres(name = "PENDING")]
     Pending,
+
     /// The key is pending deletion. It should not be advertised, but could be used for decrypting
-    /// client reports depending on the age of those reports or when clients have refreshed their
-    /// key caches. The key should remain in this state for longer than clients are expected to
-    /// cache HPKE keys.
+    /// client reports.
+    ///
+    /// The key should remain in this state for longer than clients are expected to cache HPKE keys.
     #[postgres(name = "EXPIRED")]
     Expired,
+
+    /// This key is in use, and it is being distributed to clients out-of-band by an external
+    /// system.
+    ///
+    /// Keys in this state should not be automatically rotated, because the external provisioning
+    /// system would keep providing the key to clients even if we stopped advertising the key.
+    /// Transitions from this state to [`Self::Expired`] must be done manually, in coordination with
+    /// the operator of the provisioning system.
+    #[postgres(name = "PINNED")]
+    Pinned,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
