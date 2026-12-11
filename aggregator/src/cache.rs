@@ -3,7 +3,10 @@
 use crate::aggregator::{report_writer::ReportWriteBatcher, Error, TaskAggregator};
 use educe::Educe;
 use janus_aggregator_core::{
-    datastore::{models::GlobalHpkeKeypair, Datastore},
+    datastore::{
+        models::{GlobalHpkeKeypair, HpkeKeyState},
+        Datastore,
+    },
     taskprov::PeerAggregator,
 };
 use janus_core::{
@@ -130,7 +133,7 @@ impl GlobalHpkeKeypairCache {
         required: bool,
     ) -> Result<Vec<GlobalHpkeKeypair>, Error> {
         // When global HPKE keys are required, we need to ensure that there's at least one active
-        // keypair in the database before proceeding.
+        // or pinned keypair in the database before proceeding.
         for _ in 0..Self::WAIT_MAX_RETRIES {
             let keypairs = datastore
                 .run_tx("refresh_global_hpke_keypairs_cache", |tx| {
@@ -138,17 +141,21 @@ impl GlobalHpkeKeypairCache {
                 })
                 .await?;
 
-            if !required || keypairs.iter().any(|keypair| keypair.is_active()) {
+            if !required
+                || keypairs.iter().any(|keypair| {
+                    matches!(keypair.state(), HpkeKeyState::Active | HpkeKeyState::Pinned)
+                })
+            {
                 return Ok(keypairs);
             }
 
             // We sleep and retry to ensure that a separate concurrently running key rotator has
             // the chance to do its work, before failing the process.
-            debug!("no active global keys present in database, retrying");
+            debug!("no active or pinned global keys present in database, retrying");
             sleep(Self::WAIT_RETRY_INTERVAL).await;
         }
         Err(Error::Internal(
-            "no active global HPKE keys present in database".to_string(),
+            "no active or pinned global HPKE keys present in database".to_string(),
         ))
     }
 
@@ -175,11 +182,14 @@ impl GlobalHpkeKeypairCache {
             )
         });
 
-        // Filter active keypairs and collect their public parts. This is advertised to clients.
+        // Filter active and pinned keypairs and collect their public parts. This is advertised to
+        // clients.
         let new_configs = Arc::new(
             global_keypairs
                 .iter()
-                .filter(|keypair| keypair.is_active())
+                .filter(|keypair| {
+                    matches!(keypair.state(), HpkeKeyState::Active | HpkeKeyState::Pinned)
+                })
                 .map(|keypair| keypair.hpke_keypair().config().clone())
                 .collect::<Vec<HpkeConfig>>(),
         );

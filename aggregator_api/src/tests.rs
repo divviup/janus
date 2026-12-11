@@ -1006,13 +1006,24 @@ async fn get_global_hpke_configs() {
         HpkeAeadId::Aes128Gcm,
     )
     .unwrap();
+    let keypair3 = HpkeKeypair::generate(
+        HpkeConfigId::from(keypair1_id.wrapping_add(2)),
+        HpkeKemId::XWing,
+        HpkeKdfId::HkdfSha256,
+        HpkeAeadId::Aes128Gcm,
+    )
+    .unwrap();
     ds.run_unnamed_tx(|tx| {
         let keypair1 = keypair1.clone();
         let keypair2 = keypair2.clone();
+        let keypair3 = keypair3.clone();
         Box::pin(async move {
             tx.put_global_hpke_keypair(&keypair1).await?;
             tx.put_global_hpke_keypair(&keypair2).await?;
             tx.set_global_hpke_keypair_state(keypair2.config().id(), &HpkeKeyState::Active)
+                .await?;
+            tx.put_global_hpke_keypair(&keypair3).await?;
+            tx.set_global_hpke_keypair_state(keypair3.config().id(), &HpkeKeyState::Pinned)
                 .await?;
             Ok(())
         })
@@ -1046,6 +1057,10 @@ async fn get_global_hpke_configs() {
         GlobalHpkeConfigResp {
             config: keypair2.config().clone(),
             state: HpkeKeyState::Active,
+        },
+        GlobalHpkeConfigResp {
+            config: keypair3.config().clone(),
+            state: HpkeKeyState::Pinned,
         },
     ];
     expected.sort_by(|a, b| a.config.id().cmp(b.config.id()));

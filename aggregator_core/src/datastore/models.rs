@@ -2250,18 +2250,6 @@ impl GlobalHpkeKeypair {
         self.last_state_change_at = time;
     }
 
-    pub fn is_pending(&self) -> bool {
-        self.state == HpkeKeyState::Pending
-    }
-
-    pub fn is_active(&self) -> bool {
-        self.state == HpkeKeyState::Active
-    }
-
-    pub fn is_expired(&self) -> bool {
-        self.state == HpkeKeyState::Expired
-    }
-
     pub fn last_state_change_at(&self) -> &Time {
         &self.last_state_change_at
     }
