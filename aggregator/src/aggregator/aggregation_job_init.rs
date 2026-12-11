@@ -103,7 +103,7 @@ pub async fn compute_helper_aggregate_init<const SEED_SIZE: usize, A>(
     task: &AggregatorTask,
     aggregation_parameter: &A::AggregationParam,
     report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
-) -> Result<Vec<WritableReportAggregation<SEED_SIZE, A>>, Error>
+) -> Result<Vec<WritableReportAggregation<A::OutputShare, ReportAggregation<SEED_SIZE, A>>>, Error>
 where
     A: AsyncAggregator<SEED_SIZE>,
 {
