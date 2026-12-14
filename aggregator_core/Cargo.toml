@@ -72,6 +72,3 @@ rstest_reuse = { workspace = true }
 serde_test.workspace = true
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }  # ensure this remains compatible with the non-dev dependency
-
-[build-dependencies]
-rustc_version = { workspace = true }

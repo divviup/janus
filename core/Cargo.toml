@@ -26,6 +26,7 @@ test-util = [
     "dep:tokio-stream",
     "dep:tracing-log",
     "dep:tracing-subscriber",
+    "dep:yaml_serde",
     "kube/ws",
     "prio/test-util",
     "tokio/macros",
@@ -70,7 +71,7 @@ tracing-log = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, features = ["std", "env-filter", "fmt"], optional = true }
 trillium.workspace = true
 url = { workspace = true }
-yaml_serde.workspace = true
+yaml_serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 fixed = { workspace = true }
@@ -81,3 +82,4 @@ rstest.workspace = true
 rustls.workspace = true
 serde_test.workspace = true
 trillium-testing.workspace = true
+yaml_serde.workspace = true
