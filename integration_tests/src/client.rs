@@ -23,7 +23,7 @@ use rand::random;
 use serde_json::{Value, json};
 use testcontainers::{
     ContainerRequest, Image, ImageExt,
-    core::{WaitFor, wait::HealthWaitStrategy},
+    core::{ImageSelection, WaitFor, wait::HealthWaitStrategy},
     runners::AsyncRunner,
 };
 use url::Url;
@@ -181,8 +181,8 @@ impl Image for InteropClient {
         &self.name
     }
 
-    fn tag(&self) -> &str {
-        &self.tag
+    fn image_selection(&self) -> ImageSelection {
+        ImageSelection::Tag(self.tag.clone())
     }
 
     fn ready_conditions(&self) -> Vec<testcontainers::core::WaitFor> {

@@ -19,9 +19,6 @@ ignore = [
     # `pin-utils` is pulled in by `async-std`.
     "RUSTSEC-2026-0441",
 
-    # `astral-tokio-tar` is unmaintained, and `testcontainers` has not yet been migrated off it.
-    "RUSTSEC-2026-0440",
-
     # `chrono` is unmaintained, and we use it extensively. It is also used by retry-after.
     "RUSTSEC-2026-0542",
     "RUSTSEC-2026-0543",
