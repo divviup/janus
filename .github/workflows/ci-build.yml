@@ -67,7 +67,7 @@ jobs:
       with:
         key: ${{ steps.os-version.outputs.release }}
     - name: Expose GitHub Runtime
-      uses: crazy-max/ghaction-github-runtime@v4.0.0
+      uses: crazy-max/ghaction-github-runtime@v4.1.0
     - name: Build minimal janus_messages
       run: cargo build --profile ci --package janus_messages --no-default-features
     - name: Build janus_core
