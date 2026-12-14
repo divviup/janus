@@ -5,7 +5,10 @@
 
 use std::env;
 
-use testcontainers::{Image, core::WaitFor};
+use testcontainers::{
+    Image,
+    core::{ImageSelection, WaitFor},
+};
 
 // Note that testcontainers always assembles image names in the format "$NAME:$TAG". Images will
 // typically be provided as digests, of the form "sha256:$HASH". We will parse these into a 'name'
@@ -45,8 +48,8 @@ impl Image for Client {
         &self.name
     }
 
-    fn tag(&self) -> &str {
-        &self.tag
+    fn image_selection(&self) -> ImageSelection {
+        ImageSelection::Tag(self.tag.clone())
     }
 
     fn ready_conditions(&self) -> Vec<WaitFor> {
@@ -79,8 +82,8 @@ impl Image for Aggregator {
         &self.name
     }
 
-    fn tag(&self) -> &str {
-        &self.tag
+    fn image_selection(&self) -> ImageSelection {
+        ImageSelection::Tag(self.tag.clone())
     }
 
     fn ready_conditions(&self) -> Vec<WaitFor> {
@@ -113,8 +116,8 @@ impl Image for Collector {
         &self.name
     }
 
-    fn tag(&self) -> &str {
-        &self.tag
+    fn image_selection(&self) -> ImageSelection {
+        ImageSelection::Tag(self.tag.clone())
     }
 
     fn ready_conditions(&self) -> Vec<WaitFor> {
