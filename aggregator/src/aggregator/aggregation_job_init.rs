@@ -1,11 +1,11 @@
 //! Implements portions of aggregation job initialization for the Helper.
 
-use std::{collections::HashMap, panic, sync::Arc};
+use std::{collections::HashMap, fmt::Debug, panic, sync::Arc};
 
 use assert_matches::assert_matches;
 use janus_aggregator_core::{
     AsyncAggregator,
-    datastore::models::{ReportAggregation, ReportAggregationState},
+    datastore::models::{ReportAggregationBase, ReportAggregationState},
     task::AggregatorTask,
 };
 use janus_core::{
@@ -95,17 +95,21 @@ impl From<AggregatorMetrics> for AggregateInitMetrics {
 /// ### Panics
 ///
 /// Panics if a provided report aggregation is in a state other than `HelperInitProcessing`.
-pub async fn compute_helper_aggregate_init<const SEED_SIZE: usize, A>(
+pub async fn compute_helper_aggregate_init<const SEED_SIZE: usize, A, D>(
     clock: &dyn Clock,
     hpke_keypairs: Arc<HpkeKeypairCache>,
     vdaf: &A,
     metrics: AggregateInitMetrics,
     task: &AggregatorTask,
     aggregation_parameter: &A::AggregationParam,
-    report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
-) -> Result<Vec<WritableReportAggregation<A::OutputShare, ReportAggregation<SEED_SIZE, A>>>, Error>
+    report_aggregations: Vec<ReportAggregationBase<SEED_SIZE, A, D>>,
+) -> Result<
+    Vec<WritableReportAggregation<A::OutputShare, ReportAggregationBase<SEED_SIZE, A, D>>>,
+    Error,
+>
 where
     A: AsyncAggregator<SEED_SIZE>,
+    D: Copy + Debug + Send + Sync + 'static,
 {
     let verify_key = task.vdaf_verify_key()?;
     let task_configuration = task.task_configuration();
@@ -564,7 +568,8 @@ pub mod test_util {
         datastore::{
             Datastore,
             models::{
-                AggregationJob, AggregationJobState, ReportAggregation, ReportAggregationState,
+                AggregationJob, AggregationJobState, ReportAggregationState,
+                UnwrittenAggregationJob, UnwrittenReportAggregation,
             },
         },
         task::{
@@ -872,9 +877,10 @@ pub mod test_util {
             self.datastore()
                 .run_unnamed_tx(|tx| {
                     let task_id = *self.task.id();
-                    Box::pin(
-                        async move { tx.get_aggregation_job(&task_id, &aggregation_job_id).await },
-                    )
+                    Box::pin(async move {
+                        tx.get_aggregation_job_by_dap_id(&task_id, aggregation_job_id)
+                            .await
+                    })
                 })
                 .await
                 .unwrap()
@@ -979,8 +985,12 @@ pub mod test_util {
                                 .unwrap();
                             }
 
-                            tx.put_aggregation_job(
-                                &AggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                            let job_id = tx
+                                .put_aggregation_job(&UnwrittenAggregationJob::<
+                                    0,
+                                    TimeInterval,
+                                    dummy::Vdaf,
+                                >::new(
                                     task_id,
                                     aggregation_job_id,
                                     aggregation_param,
@@ -998,16 +1008,14 @@ pub mod test_util {
                                         }
                                     },
                                     AggregationJobStep::from(0),
-                                ),
-                            )
-                            .await
-                            .unwrap();
+                                ))
+                                .await
+                                .unwrap();
 
                             for (ord, (verify_init, transcript)) in verify_inits.iter().enumerate()
                             {
-                                let ra = ReportAggregation::<0, dummy::Vdaf>::new(
+                                let ra = UnwrittenReportAggregation::<0, dummy::Vdaf>::new(
                                     task_id,
-                                    aggregation_job_id,
                                     *verify_init.report_share().metadata().id(),
                                     *verify_init.report_share().metadata().time(),
                                     ord as u64,
@@ -1044,7 +1052,7 @@ pub mod test_util {
                                         }
                                     },
                                 );
-                                tx.put_report_aggregation(&ra).await.unwrap();
+                                tx.put_report_aggregation(job_id, &ra).await.unwrap();
                             }
                             Ok(())
                         })
@@ -1647,9 +1655,9 @@ mod tests {
                 let task_id = *test_case.task.id();
                 Box::pin(async move {
                     let aggregation_job = tx
-                        .get_aggregation_job::<0, TimeInterval, dummy::Vdaf>(
+                        .get_aggregation_job_by_dap_id::<0, TimeInterval, dummy::Vdaf>(
                             &task_id,
-                            &test_case.aggregation_job_id,
+                            test_case.aggregation_job_id,
                         )
                         .await
                         .unwrap()

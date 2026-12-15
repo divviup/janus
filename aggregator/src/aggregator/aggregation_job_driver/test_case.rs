@@ -6,9 +6,10 @@ use janus_aggregator_core::{
     datastore::{
         Datastore,
         models::{
-            AcquiredAggregationJob, AggregationJob, AggregationJobState, BatchAggregation,
-            BatchAggregationState, LeaderStoredReport, Lease, ReportAggregation,
-            ReportAggregationState, merge_batch_aggregations_by_batch,
+            AcquiredAggregationJob, AggregationJob, AggregationJobDatastoreId, AggregationJobState,
+            BatchAggregation, BatchAggregationState, LeaderStoredReport, Lease, ReportAggregation,
+            ReportAggregationState, UnwrittenAggregationJob, UnwrittenReportAggregation,
+            merge_batch_aggregations_by_batch,
         },
         test_util::{EphemeralDatastore, ephemeral_datastore},
     },
@@ -54,6 +55,7 @@ pub struct AggregationJobDriverTestCase {
     pub transcript: VdafTranscript<0, dummy::Vdaf>,
     pub aggregation_job_init_req: AggregationJobInitializeReq,
     pub aggregation_job_dap_id: AggregationJobId,
+    pub aggregation_job_datastore_id: Option<AggregationJobDatastoreId>,
     pub report_metadata: ReportMetadata,
     pub datastore: Arc<Datastore>,
     _ephemeral_datastore: EphemeralDatastore,
@@ -103,8 +105,8 @@ impl AggregationJobDriverTestCase {
 
         assert_eq!(lease.leased().task_id(), self.task.id());
         assert_eq!(
-            lease.leased().aggregation_job_id(),
-            &self.aggregation_job_dap_id,
+            lease.leased().aggregation_job_datastore_id(),
+            self.aggregation_job_datastore_id.unwrap(),
         );
 
         let driver = AggregationJobDriver::new(
@@ -126,11 +128,14 @@ impl AggregationJobDriverTestCase {
                 let vdaf = self.vdaf.clone();
                 let task_id = *self.task.id();
                 let role = *self.task.role();
-                let aggregation_job_dap_id = self.aggregation_job_dap_id;
+                let aggregation_job_datastore_id = self.aggregation_job_datastore_id.unwrap();
 
                 Box::pin(async move {
                     let aggregation_job = tx
-                        .get_aggregation_job::<0, B, dummy::Vdaf>(&task_id, &aggregation_job_dap_id)
+                        .get_aggregation_job::<0, B, dummy::Vdaf>(
+                            &task_id,
+                            aggregation_job_datastore_id,
+                        )
                         .await
                         .unwrap()
                         .unwrap();
@@ -139,7 +144,7 @@ impl AggregationJobDriverTestCase {
                             &vdaf,
                             &role,
                             &task_id,
-                            &aggregation_job_dap_id,
+                            aggregation_job_datastore_id,
                         )
                         .await
                         .unwrap();
@@ -486,7 +491,7 @@ impl AggregationJobDriverTestCaseBuilder {
 
         let aggregation_job_dap_id: AggregationJobId = random();
 
-        datastore
+        let aggregation_job_datastore_id = datastore
             .run_unnamed_tx(|tx| {
                 let task = role_task.clone();
                 let transcript = transcript.clone();
@@ -500,7 +505,7 @@ impl AggregationJobDriverTestCaseBuilder {
                         if let Some(s) = self.aggregation_job_test_state {
                             s
                         } else {
-                            return Ok(());
+                            return Ok(None);
                         };
 
                     tx.put_scrubbed_report(
@@ -539,7 +544,7 @@ impl AggregationJobDriverTestCaseBuilder {
                         }
                     };
 
-                    match task.batch_mode() {
+                    let aggregation_job_datastore_id = match task.batch_mode() {
                         BatchMode::TimeInterval => {
                             tx.put_batch_aggregation(&BatchAggregation::<
                                 0,
@@ -562,19 +567,21 @@ impl AggregationJobDriverTestCaseBuilder {
                             .await
                             .unwrap();
 
-                            tx.put_aggregation_job(
-                                &AggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
-                                    *task.id(),
-                                    aggregation_job_dap_id,
-                                    aggregation_parameter,
-                                    (),
-                                    Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                                    aggregation_job_state,
-                                    aggregation_job_step,
-                                ),
-                            )
+                            tx.put_aggregation_job(&UnwrittenAggregationJob::<
+                                0,
+                                TimeInterval,
+                                dummy::Vdaf,
+                            >::new(
+                                *task.id(),
+                                aggregation_job_dap_id,
+                                aggregation_parameter,
+                                (),
+                                Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
+                                aggregation_job_state,
+                                aggregation_job_step,
+                            ))
                             .await
-                            .unwrap();
+                            .unwrap()
                         }
                         BatchMode::LeaderSelected { .. } => {
                             tx.put_batch_aggregation(&BatchAggregation::<
@@ -598,25 +605,28 @@ impl AggregationJobDriverTestCaseBuilder {
                             .await
                             .unwrap();
 
-                            tx.put_aggregation_job(
-                                &AggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
-                                    *task.id(),
-                                    aggregation_job_dap_id,
-                                    aggregation_parameter,
-                                    leader_selected_batch_id,
-                                    Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                                    aggregation_job_state,
-                                    aggregation_job_step,
-                                ),
-                            )
+                            tx.put_aggregation_job(&UnwrittenAggregationJob::<
+                                0,
+                                LeaderSelected,
+                                dummy::Vdaf,
+                            >::new(
+                                *task.id(),
+                                aggregation_job_dap_id,
+                                aggregation_parameter,
+                                leader_selected_batch_id,
+                                Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
+                                aggregation_job_state,
+                                aggregation_job_step,
+                            ))
                             .await
-                            .unwrap();
+                            .unwrap()
                         }
                     };
 
                     if let AggregationJobDriverTestInitialState::Init = aggregation_job_test_state {
                         tx.put_report_aggregation(
-                            &report.as_leader_init_report_aggregation(aggregation_job_dap_id, 0),
+                            aggregation_job_datastore_id,
+                            &report.as_leader_init_report_aggregation(0),
                         )
                         .await
                         .unwrap();
@@ -674,20 +684,22 @@ impl AggregationJobDriverTestCaseBuilder {
                             }
                         };
 
-                        tx.put_report_aggregation(&ReportAggregation::<0, dummy::Vdaf>::new(
-                            *task.id(),
-                            aggregation_job_dap_id,
-                            *report.metadata().id(),
-                            *report.metadata().time(),
-                            0,
-                            None,
-                            report_aggregation_state,
-                        ))
+                        tx.put_report_aggregation(
+                            aggregation_job_datastore_id,
+                            &UnwrittenReportAggregation::new(
+                                *task.id(),
+                                *report.metadata().id(),
+                                *report.metadata().time(),
+                                0,
+                                None,
+                                report_aggregation_state,
+                            ),
+                        )
                         .await
                         .unwrap()
                     }
 
-                    Ok(())
+                    Ok(Some(aggregation_job_datastore_id))
                 })
             })
             .await
@@ -725,6 +737,7 @@ impl AggregationJobDriverTestCaseBuilder {
             mock_server,
             task: role_task,
             vdaf,
+            aggregation_job_datastore_id,
             report_metadata: leader_report.metadata().clone(),
             transcript,
             time,

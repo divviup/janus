@@ -12,8 +12,8 @@ use janus_aggregator_core::{
     datastore::{
         Error, Transaction,
         models::{
-            AggregationJob, AggregationJobState, OutstandingBatch, ReportAggregationMetadata,
-            ReportAggregationMetadataState, UnaggregatedReport,
+            AggregationJobState, OutstandingBatch, ReportAggregationMetadata,
+            ReportAggregationMetadataState, UnaggregatedReport, UnwrittenAggregationJob,
         },
     },
 };
@@ -340,7 +340,6 @@ where
                 WritableReportAggregation::new(
                     ReportAggregationMetadata::new(
                         task_id,
-                        aggregation_job_id,
                         *report.report_id(),
                         *report.client_timestamp(),
                         ord,
@@ -362,7 +361,7 @@ where
             .fold(Interval::EMPTY, |interval, timestamp| {
                 interval.merged_with(timestamp).unwrap()
             });
-        let aggregation_job = AggregationJob::<SEED_SIZE, LeaderSelected, A>::new(
+        let aggregation_job = UnwrittenAggregationJob::new(
             task_id,
             aggregation_job_id,
             (),

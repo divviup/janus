@@ -824,14 +824,14 @@ async fn init_async() {
                         .await
                         .unwrap();
                     assert_eq!(aggregation_jobs.len(), 1);
-                    let aggregation_job_id = *aggregation_jobs[0].id();
+                    let aggregation_job_datastore_id = aggregation_jobs[0].datastore_id();
                     Ok((
                         aggregation_jobs,
                         tx.get_report_aggregations_for_aggregation_job::<0, dummy::Vdaf>(
                             &vdaf,
                             &Role::Helper,
                             task.id(),
-                            &aggregation_job_id,
+                            aggregation_job_datastore_id,
                         )
                         .await
                         .unwrap(),

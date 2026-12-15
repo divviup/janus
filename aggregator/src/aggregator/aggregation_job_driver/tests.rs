@@ -10,8 +10,8 @@ use janus_aggregator_core::{
     batch_mode::AccumulableBatchMode,
     datastore::{
         models::{
-            AggregationJob, AggregationJobState, BatchAggregation, BatchAggregationState,
-            LeaderStoredReport, ReportAggregationState,
+            AggregationJobState, BatchAggregation, BatchAggregationState, LeaderStoredReport,
+            ReportAggregationState, UnwrittenAggregationJob,
         },
         task_counters::TaskAggregationCounter,
     },
@@ -119,7 +119,7 @@ async fn aggregation_job_driver() {
         .datastore
         .run_unnamed_tx(|tx| {
             let rejected_reports = rejected_reports.clone();
-            let job_id = test_case.aggregation_job_dap_id;
+            let job_id = test_case.aggregation_job_datastore_id.unwrap();
 
             Box::pin(async move {
                 for (rejected_report, _) in &rejected_reports {
@@ -140,7 +140,8 @@ async fn aggregation_job_driver() {
 
                 for (ord, (rejected_report, _)) in rejected_reports.iter().enumerate() {
                     tx.put_report_aggregation(
-                        &rejected_report.as_leader_init_report_aggregation(job_id, ord as u64 + 1),
+                        job_id,
+                        &rejected_report.as_leader_init_report_aggregation(ord as u64 + 1),
                     )
                     .await
                     .unwrap();
@@ -214,7 +215,7 @@ async fn aggregation_job_driver() {
         .run_unnamed_tx(|tx| {
             let vdaf = test_case.vdaf.clone();
             let task_id = *test_case.task.id();
-            let aggregation_job_dap_id = test_case.aggregation_job_dap_id;
+            let aggregation_job_datastore_id = test_case.aggregation_job_datastore_id.unwrap();
             let rejected_reports = rejected_reports.clone();
 
             Box::pin(async move {
@@ -225,7 +226,7 @@ async fn aggregation_job_driver() {
                             &vdaf,
                             &Role::Leader,
                             &task_id,
-                            &aggregation_job_dap_id,
+                            aggregation_job_datastore_id,
                             rejected_report.metadata().id(),
                         )
                         .await
@@ -314,7 +315,7 @@ async fn leader_sync_time_interval_aggregation_job_init_single_step() {
         .datastore
         .run_unnamed_tx(|tx| {
             let task_id = *test_case.task.id();
-            let aggregation_job_dap_id = test_case.aggregation_job_dap_id;
+            let aggregation_job_datastore_id = test_case.aggregation_job_datastore_id.unwrap();
             let repeated_public_extension_report = repeated_public_extension_report.clone();
             let repeated_private_extension_report = repeated_private_extension_report.clone();
             let repeated_public_private_extension_report =
@@ -341,10 +342,8 @@ async fn leader_sync_time_interval_aggregation_job_init_single_step() {
                 .enumerate()
                 {
                     tx.put_report_aggregation(
-                        &report.as_leader_init_report_aggregation(
-                            aggregation_job_dap_id,
-                            ord as u64 + 1,
-                        ),
+                        aggregation_job_datastore_id,
+                        &report.as_leader_init_report_aggregation(ord as u64 + 1),
                     )
                     .await
                     .unwrap();
@@ -571,7 +570,7 @@ async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collec
         &gc_ineligible_transcript,
     );
 
-    test_case
+    let aggregation_job_datastore_id = test_case
         .datastore
         .run_unnamed_tx(|tx| {
             let task_id = *test_case.task.id();
@@ -594,37 +593,43 @@ async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collec
                 .await
                 .unwrap();
 
-                tx.put_aggregation_job(&AggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
-                    task_id,
-                    test_case.aggregation_job_dap_id,
-                    test_case.aggregation_parameter,
-                    (),
-                    Interval::new(
-                        gc_eligible_time,
-                        Duration::from_chrono(
-                            gc_ineligible_time
-                                .difference_as_time_delta(&gc_eligible_time, &time_precision_const)
-                                .unwrap()
-                                .round_up(&time_precision_const.to_chrono().unwrap())
-                                .unwrap(),
-                            &time_precision_const,
+                let aggregation_job_datastore_id = tx
+                    .put_aggregation_job(
+                        &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                            task_id,
+                            test_case.aggregation_job_dap_id,
+                            test_case.aggregation_parameter,
+                            (),
+                            Interval::new(
+                                gc_eligible_time,
+                                Duration::from_chrono(
+                                    gc_ineligible_time
+                                        .difference_as_time_delta(
+                                            &gc_eligible_time,
+                                            &time_precision_const,
+                                        )
+                                        .unwrap()
+                                        .round_up(&time_precision_const.to_chrono().unwrap())
+                                        .unwrap(),
+                                    &time_precision_const,
+                                ),
+                            )
+                            .unwrap(),
+                            AggregationJobState::Active,
+                            AggregationJobStep::from(0),
                         ),
                     )
-                    .unwrap(),
-                    AggregationJobState::Active,
-                    AggregationJobStep::from(0),
-                ))
-                .await
-                .unwrap();
+                    .await
+                    .unwrap();
                 tx.put_report_aggregation(
-                    &gc_eligible_report
-                        .as_leader_init_report_aggregation(test_case.aggregation_job_dap_id, 0),
+                    aggregation_job_datastore_id,
+                    &gc_eligible_report.as_leader_init_report_aggregation(0),
                 )
                 .await
                 .unwrap();
                 tx.put_report_aggregation(
-                    &gc_ineligible_report
-                        .as_leader_init_report_aggregation(test_case.aggregation_job_dap_id, 1),
+                    aggregation_job_datastore_id,
+                    &gc_ineligible_report.as_leader_init_report_aggregation(1),
                 )
                 .await
                 .unwrap();
@@ -662,11 +667,13 @@ async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collec
                 .await
                 .unwrap();
 
-                Ok(())
+                Ok(aggregation_job_datastore_id)
             })
         })
         .await
         .unwrap();
+
+    test_case.aggregation_job_datastore_id = Some(aggregation_job_datastore_id);
 
     // Advance the clock to "enable" report expiry.
     clock.advance(report_expiry_age.to_chrono(&time_precision_const).unwrap());

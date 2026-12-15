@@ -30,9 +30,9 @@ use janus_aggregator_core::{
     datastore::{
         self, Datastore, Error as DatastoreError, Transaction,
         models::{
-            AggregateShareJob, AggregateShareJobState, AggregationJob, AggregationJobState,
-            CollectionJob, CollectionJobState, LeaderStoredReport, ReportAggregation,
-            ReportAggregationState,
+            AggregateShareJob, AggregateShareJobState, AggregationJobState, CollectionJob,
+            CollectionJobState, LeaderStoredReport, ReportAggregation, ReportAggregationState,
+            UnwrittenAggregationJob, UnwrittenReportAggregation,
         },
         task_counters::TaskAggregationCounter,
     },
@@ -2112,8 +2112,10 @@ impl VdafOps {
         vdaf: &A,
         task_id: &TaskId,
         request_hash: [u8; 32],
-        mutating_aggregation_job: &AggregationJob<SEED_SIZE, B, A>,
-        mutating_report_aggregations: impl IntoIterator<Item = &ReportAggregation<SEED_SIZE, A>>,
+        mutating_aggregation_job: &UnwrittenAggregationJob<SEED_SIZE, B, A>,
+        mutating_report_aggregations: impl IntoIterator<
+            Item = &UnwrittenReportAggregation<SEED_SIZE, A>,
+        >,
         log_forbidden_mutations: Option<PathBuf>,
     ) -> Result<Option<Vec<VerifyResp>>, datastore::Error>
     where
@@ -2121,7 +2123,10 @@ impl VdafOps {
         A: AsyncAggregator<SEED_SIZE>,
     {
         let existing_aggregation_job = match tx
-            .get_aggregation_job::<SEED_SIZE, B, A>(task_id, mutating_aggregation_job.id())
+            .get_aggregation_job_by_dap_id::<SEED_SIZE, B, A>(
+                task_id,
+                mutating_aggregation_job.dap_id(),
+            )
             .await?
         {
             Some(existing_aggregation_job) => existing_aggregation_job,
@@ -2130,7 +2135,7 @@ impl VdafOps {
 
         if existing_aggregation_job.state() == &AggregationJobState::Deleted {
             return Err(datastore::Error::User(
-                Error::DeletedAggregationJob(*task_id, *mutating_aggregation_job.id()).into(),
+                Error::DeletedAggregationJob(*task_id, mutating_aggregation_job.dap_id()).into(),
             ));
         }
 
@@ -2141,7 +2146,7 @@ impl VdafOps {
                         vdaf,
                         &Role::Helper,
                         task_id,
-                        mutating_aggregation_job.id(),
+                        existing_aggregation_job.datastore_id(),
                     )
                     .await?
                     .iter()
@@ -2153,7 +2158,7 @@ impl VdafOps {
                     .collect();
                 let event = AggregationJobInitForbiddenMutationEvent {
                     task_id: *task_id,
-                    aggregation_job_id: *mutating_aggregation_job.id(),
+                    aggregation_job_id: mutating_aggregation_job.dap_id(),
                     original_request_hash: existing_aggregation_job.last_request_hash(),
                     original_report_ids,
                     original_batch_id: format!(
@@ -2200,7 +2205,7 @@ impl VdafOps {
             return Err(datastore::Error::User(
                 Error::ForbiddenMutation {
                     resource_type: "aggregation job",
-                    identifier: mutating_aggregation_job.id().to_string(),
+                    identifier: mutating_aggregation_job.dap_id().to_string(),
                 }
                 .into(),
             ));
@@ -2212,7 +2217,7 @@ impl VdafOps {
                 vdaf,
                 &Role::Helper,
                 task_id,
-                existing_aggregation_job.id(),
+                existing_aggregation_job.datastore_id(),
             )
             .await?
             .iter()
@@ -2335,7 +2340,7 @@ impl VdafOps {
             .fold(Interval::EMPTY, |interval, timestamp| {
                 interval.merged_with(&timestamp).unwrap()
             });
-        let aggregation_job = AggregationJob::<SEED_SIZE, B, A>::new(
+        let aggregation_job = UnwrittenAggregationJob::<SEED_SIZE, B, A>::new(
             *task.id(),
             *aggregation_job_id,
             A::AggregationParam::get_decoded(req.aggregation_parameter())
@@ -2352,9 +2357,8 @@ impl VdafOps {
             .iter()
             .enumerate()
             .map(|(ord, verify_init)| {
-                Ok(ReportAggregation::<SEED_SIZE, A>::new(
+                Ok(UnwrittenReportAggregation::<SEED_SIZE, A>::new(
                     *task.id(),
-                    *aggregation_job_id,
                     *verify_init.report_share().metadata().id(),
                     *verify_init.report_share().metadata().time(),
                     u64::try_from(ord)?,
@@ -2416,8 +2420,8 @@ impl VdafOps {
         task_counter_shard_count: u64,
         log_forbidden_mutations: Option<PathBuf>,
         request_hash: [u8; 32],
-        aggregation_job: AggregationJob<SEED_SIZE, B, A>,
-        report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
+        aggregation_job: UnwrittenAggregationJob<SEED_SIZE, B, A>,
+        report_aggregations: Vec<UnwrittenReportAggregation<SEED_SIZE, A>>,
     ) -> Result<Option<AggregationJobResp>, Error>
     where
         B: AccumulableBatchMode,
@@ -2494,8 +2498,8 @@ impl VdafOps {
         task_counter_shard_count: u64,
         log_forbidden_mutations: Option<PathBuf>,
         request_hash: [u8; 32],
-        aggregation_job: AggregationJob<SEED_SIZE, B, A>,
-        report_aggregations: Vec<ReportAggregation<SEED_SIZE, A>>,
+        aggregation_job: UnwrittenAggregationJob<SEED_SIZE, B, A>,
+        report_aggregations: Vec<UnwrittenReportAggregation<SEED_SIZE, A>>,
     ) -> Result<Option<AggregationJobResp>, Error>
     where
         B: AccumulableBatchMode,
@@ -2530,9 +2534,9 @@ impl VdafOps {
         task_counter_shard_count: u64,
         log_forbidden_mutations: Option<PathBuf>,
         request_hash: [u8; 32],
-        aggregation_job: AggregationJob<SEED_SIZE, B, A>,
+        aggregation_job: UnwrittenAggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<
-            WritableReportAggregation<A::OutputShare, ReportAggregation<SEED_SIZE, A>>,
+            WritableReportAggregation<A::OutputShare, UnwrittenReportAggregation<SEED_SIZE, A>>,
         >,
     ) -> Result<Vec<VerifyResp>, Error>
     where
@@ -2660,7 +2664,10 @@ impl VdafOps {
                 Box::pin(async move {
                     // Read existing state.
                     let aggregation_job = tx
-                        .get_aggregation_job::<SEED_SIZE, B, A>(&task_id, &aggregation_job_id)
+                        .get_aggregation_job_by_dap_id::<SEED_SIZE, B, A>(
+                            &task_id,
+                            aggregation_job_id,
+                        )
                         .await?
                         .ok_or_else(|| {
                             datastore::Error::User(
@@ -2673,7 +2680,7 @@ impl VdafOps {
                             &vdaf,
                             &Role::Helper,
                             &task_id,
-                            &aggregation_job_id,
+                            aggregation_job.datastore_id(),
                         )
                         .await?;
 
@@ -2931,7 +2938,10 @@ impl VdafOps {
                 Box::pin(async move {
                     // Read aggregation job & report aggregations.
                     let aggregation_job = tx
-                        .get_aggregation_job::<SEED_SIZE, B, A>(&task_id, &aggregation_job_id)
+                        .get_aggregation_job_by_dap_id::<SEED_SIZE, B, A>(
+                            &task_id,
+                            aggregation_job_id,
+                        )
                         .await?
                         .ok_or_else(|| {
                             datastore::Error::User(
@@ -2944,7 +2954,7 @@ impl VdafOps {
                             &vdaf,
                             &Role::Helper,
                             &task_id,
-                            &aggregation_job_id,
+                            aggregation_job.datastore_id(),
                         )
                         .await?;
 
@@ -2976,14 +2986,15 @@ impl VdafOps {
 
                         AggregationJobState::Abandoned => {
                             return Err(datastore::Error::User(
-                                Error::AbandonedAggregationJob(task_id, *aggregation_job.id())
+                                Error::AbandonedAggregationJob(task_id, aggregation_job.dap_id())
                                     .into(),
                             ));
                         }
 
                         AggregationJobState::Deleted => {
                             return Err(datastore::Error::User(
-                                Error::DeletedAggregationJob(task_id, *aggregation_job.id()).into(),
+                                Error::DeletedAggregationJob(task_id, aggregation_job.dap_id())
+                                    .into(),
                             ));
                         }
                     })
@@ -3007,7 +3018,10 @@ impl VdafOps {
                 let (task_id, aggregation_job_id) = (*task.id(), *aggregation_job_id);
                 Box::pin(async move {
                     let aggregation_job = tx
-                        .get_aggregation_job::<SEED_SIZE, B, A>(&task_id, &aggregation_job_id)
+                        .get_aggregation_job_by_dap_id::<SEED_SIZE, B, A>(
+                            &task_id,
+                            aggregation_job_id,
+                        )
                         .await?
                         .ok_or_else(|| {
                             datastore::Error::User(
