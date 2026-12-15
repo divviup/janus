@@ -97,7 +97,6 @@ impl SimulationAggregator {
                 taskprov_config: Default::default(),
                 task_cache_ttl: TASK_AGGREGATOR_CACHE_DEFAULT_TTL,
                 task_cache_capacity: TASK_AGGREGATOR_CACHE_DEFAULT_CAPACITY,
-                log_forbidden_mutations: None,
             },
         )
         .await

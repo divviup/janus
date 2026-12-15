@@ -194,7 +194,6 @@ impl JanusInProcess {
                 HpkeKeypairCache::HPKE_ALGORITHM_PRIORITY_NO_PREFERENCE,
             task_cache_ttl_s: None,
             task_cache_capacity: None,
-            log_forbidden_mutations: None,
             helper_aggregation_request_queue: None,
         };
         let aggregation_job_creator_options = AggregationJobCreatorOptions {
