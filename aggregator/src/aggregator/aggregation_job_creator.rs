@@ -14,8 +14,8 @@ use janus_aggregator_core::{
     datastore::{
         self, Datastore,
         models::{
-            AggregationJob, AggregationJobState, ReportAggregationMetadata,
-            ReportAggregationMetadataState, UnaggregatedReport,
+            AggregationJobState, ReportAggregationMetadata, ReportAggregationMetadataState,
+            UnaggregatedReport, UnwrittenAggregationJob,
         },
         task_counters::TaskAggregationCounter,
     },
@@ -630,7 +630,7 @@ impl AggregationJobCreator {
                                 .fold(Interval::EMPTY, |left, right| {
                                     left.merged_with(right).unwrap()
                                 });
-                            let aggregation_job = AggregationJob::<SEED_SIZE, TimeInterval, A>::new(
+                            let aggregation_job = UnwrittenAggregationJob::new(
                                 task_id,
                                 aggregation_job_id,
                                 (),
@@ -647,7 +647,6 @@ impl AggregationJobCreator {
                                     Ok(WritableReportAggregation::new(
                                         ReportAggregationMetadata::new(
                                             task_id,
-                                            aggregation_job_id,
                                             *report.report_id(),
                                             *report.client_timestamp(),
                                             ord.try_into()?,
@@ -761,7 +760,7 @@ impl AggregationJobCreator {
                                     left.merged_with(right).unwrap()
                                 });
 
-                            let aggregation_job = AggregationJob::<SEED_SIZE, TimeInterval, A>::new(
+                            let aggregation_job = UnwrittenAggregationJob::new(
                                 task_id,
                                 aggregation_job_id,
                                 aggregation_param.clone(),
@@ -777,7 +776,6 @@ impl AggregationJobCreator {
                                     Ok(WritableReportAggregation::new(
                                         ReportAggregationMetadata::new(
                                             task_id,
-                                            aggregation_job_id,
                                             *report.report_id(),
                                             *report.client_timestamp(),
                                             ord.try_into()?,
@@ -3169,9 +3167,8 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(agg_jobs.len(), quiescent_check_agg_jobs.len());
-        agg_jobs.sort_by_key(|(agg_job, _)| *agg_job.id());
-        quiescent_check_agg_jobs.sort_by_key(|(agg_job, _)| *agg_job.id());
+        agg_jobs.sort_by_key(|(agg_job, _)| agg_job.datastore_id());
+        quiescent_check_agg_jobs.sort_by_key(|(agg_job, _)| agg_job.datastore_id());
         assert_eq!(agg_jobs, quiescent_check_agg_jobs);
     }
 
@@ -3209,13 +3206,13 @@ mod tests {
                     .unwrap()
                     .into_iter()
                     .map(|agg_job: AggregationJob<SEED_SIZE, B, A>| async {
-                        let agg_job_id = *agg_job.id();
+                        let agg_job_id = agg_job.datastore_id();
                         let report_aggs = tx
                             .get_report_aggregations_for_aggregation_job(
                                 vdaf,
                                 &Role::Leader,
                                 task_id,
-                                &agg_job_id,
+                                agg_job_id,
                             )
                             .await
                             .unwrap();

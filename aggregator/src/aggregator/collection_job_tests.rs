@@ -3,9 +3,9 @@ use axum::body::Body;
 use http::{Request, StatusCode};
 use janus_aggregator_core::{
     datastore::models::{
-        AggregationJob, AggregationJobState, BatchAggregation, BatchAggregationState,
-        CollectionJob, CollectionJobState, LeaderStoredReport, ReportAggregation,
-        ReportAggregationState,
+        AggregationJobState, BatchAggregation, BatchAggregationState, CollectionJob,
+        CollectionJobState, LeaderStoredReport, ReportAggregation, ReportAggregationState,
+        UnwrittenAggregationJob,
     },
     task::{
         AggregationMode, BatchMode,
@@ -187,17 +187,22 @@ impl CollectionJobTestCase {
                 Box::pin(async move {
                     let client_timestamp_interval = Interval::minimal(time).unwrap();
                     let aggregation_job_id = random();
-                    tx.put_aggregation_job(&AggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
-                        *task.id(),
-                        aggregation_job_id,
-                        dummy::AggregationParam::default(),
-                        batch_id,
-                        client_timestamp_interval,
-                        AggregationJobState::Finished,
-                        AggregationJobStep::from(1),
-                    ))
-                    .await
-                    .unwrap();
+                    let job_id = tx
+                        .put_aggregation_job(&UnwrittenAggregationJob::<
+                            0,
+                            LeaderSelected,
+                            dummy::Vdaf,
+                        >::new(
+                            *task.id(),
+                            aggregation_job_id,
+                            dummy::AggregationParam::default(),
+                            batch_id,
+                            client_timestamp_interval,
+                            AggregationJobState::Finished,
+                            AggregationJobStep::from(1),
+                        ))
+                        .await
+                        .unwrap();
                     for ord in 0..report_count {
                         let report = LeaderStoredReport::new_dummy(*task.id(), time);
                         tx.put_client_report(&report).await.unwrap();
@@ -206,7 +211,7 @@ impl CollectionJobTestCase {
                             .unwrap();
                         tx.put_report_aggregation(&ReportAggregation::new(
                             *task.id(),
-                            aggregation_job_id,
+                            job_id,
                             *report.metadata().id(),
                             time,
                             ord,
@@ -259,20 +264,23 @@ impl CollectionJobTestCase {
                     tx.scrub_client_report(report.task_id(), report.metadata().id())
                         .await
                         .unwrap();
-                    tx.put_aggregation_job(&AggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
-                        *task.id(),
-                        aggregation_job_id,
-                        dummy::AggregationParam::default(),
-                        (),
-                        client_timestamp_interval,
-                        AggregationJobState::Finished,
-                        AggregationJobStep::from(1),
-                    ))
-                    .await
-                    .unwrap();
+                    let job_id = tx
+                        .put_aggregation_job(
+                            &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                                *task.id(),
+                                aggregation_job_id,
+                                dummy::AggregationParam::default(),
+                                (),
+                                client_timestamp_interval,
+                                AggregationJobState::Finished,
+                                AggregationJobStep::from(1),
+                            ),
+                        )
+                        .await
+                        .unwrap();
                     tx.put_report_aggregation(&ReportAggregation::new(
                         *task.id(),
-                        aggregation_job_id,
+                        job_id,
                         *report.metadata().id(),
                         time,
                         0,

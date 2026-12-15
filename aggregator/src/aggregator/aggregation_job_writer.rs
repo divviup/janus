@@ -11,9 +11,10 @@ use janus_aggregator_core::{
     datastore::{
         Error, Transaction,
         models::{
-            AggregationJob, AggregationJobState, BatchAggregation, BatchAggregationState,
-            ReportAggregation, ReportAggregationMetadata, ReportAggregationMetadataState,
-            ReportAggregationState,
+            AggregationJob, AggregationJobBase, AggregationJobState, BatchAggregation,
+            BatchAggregationState, ReportAggregation, ReportAggregationBase,
+            ReportAggregationMetadata, ReportAggregationMetadataState, ReportAggregationState,
+            UnwrittenAggregationJob, UnwrittenReportAggregation,
         },
         task_counters::TaskAggregationCounter,
     },
@@ -54,6 +55,8 @@ use crate::{Operation, metrics::aggregate_step_failure_types::ACCUMULATE_FAILURE
 /// peer, we are updating existing `aggregation_job` and `report_aggregations` rows.
 ///
 /// Each of these cases uses different representations of aggregation jobs and report aggregations.
+/// For example, when writing new aggregation jobs, we use [`UnwrittenAggregationJob`], but we use
+/// [`AggregationJob`] when updating.
 ///
 /// Not all possible combinations of aggregation job and report aggregation representations are
 /// valid, so we use implementations of [`WriteType`] to associate representations with the specific
@@ -287,8 +290,9 @@ where
 /// Different implementations and different representations of aggregation jobs and report
 /// aggregations are used in different scenarios.
 ///
-/// For example, when the leader inserts a new row in the `report_aggregations` table, it uses
-/// [`ReportAggregationMetadata`], but in other cases we use [`ReportAggregation`].
+/// For example, if we are creating a new row in the `aggregation_jobs` table, then we use
+/// [`UnwrittenAggregationJob`]. But if we're updating a row that already exists, then we use an
+/// [`AggregationJob`] value.
 #[async_trait]
 pub trait WriteType<const SEED_SIZE: usize, B: AccumulableBatchMode, A: AsyncAggregator<SEED_SIZE>>
 {
@@ -328,7 +332,7 @@ where
     B: AccumulableBatchMode,
     A: AsyncAggregator<SEED_SIZE>,
 {
-    type AggregationJob = AggregationJob<SEED_SIZE, B, A>;
+    type AggregationJob = UnwrittenAggregationJob<SEED_SIZE, B, A>;
     type ReportAggregation = ReportAggregationMetadata;
 
     #[allow(private_interfaces)]
@@ -337,11 +341,12 @@ where
         aggregation_job_info: &AggregationJobInfo<
             'a,
             A::OutputShare,
-            AggregationJob<SEED_SIZE, B, A>,
+            UnwrittenAggregationJob<SEED_SIZE, B, A>,
             ReportAggregationMetadata,
         >,
     ) -> Result<(), Error> {
-        tx.put_aggregation_job(&aggregation_job_info.aggregation_job)
+        let job_id = tx
+            .put_aggregation_job(&aggregation_job_info.aggregation_job)
             .await?;
 
         // We must write the aggregation job first since report aggregation rows have a
@@ -352,7 +357,7 @@ where
             aggregation_job_info
                 .report_aggregations
                 .iter()
-                .map(|ra| tx.put_leader_report_aggregation(ra.report_aggregation())),
+                .map(|ra| tx.put_leader_report_aggregation(job_id, ra.report_aggregation())),
         )
         .await?;
 
@@ -371,7 +376,7 @@ where
 
     fn update_batch_aggregation_for_agg_job(
         batch_aggregation: &mut BatchAggregation<SEED_SIZE, B, A>,
-        aggregation_job: &AggregationJob<SEED_SIZE, B, A>,
+        aggregation_job: &UnwrittenAggregationJob<SEED_SIZE, B, A>,
     ) -> Result<(), Error> {
         // For new writes (inserts) of aggregation jobs in a non-terminal state, increment
         // aggregation_jobs_created.
@@ -408,8 +413,8 @@ where
     B: AccumulableBatchMode,
     A: AsyncAggregator<SEED_SIZE>,
 {
-    type AggregationJob = AggregationJob<SEED_SIZE, B, A>;
-    type ReportAggregation = ReportAggregation<SEED_SIZE, A>;
+    type AggregationJob = UnwrittenAggregationJob<SEED_SIZE, B, A>;
+    type ReportAggregation = UnwrittenReportAggregation<SEED_SIZE, A>;
 
     #[allow(private_interfaces)]
     async fn write_aggregation_job<'a>(
@@ -417,18 +422,25 @@ where
         aggregation_job_info: &AggregationJobInfo<
             'a,
             A::OutputShare,
-            AggregationJob<SEED_SIZE, B, A>,
-            ReportAggregation<SEED_SIZE, A>,
+            UnwrittenAggregationJob<SEED_SIZE, B, A>,
+            UnwrittenReportAggregation<SEED_SIZE, A>,
         >,
     ) -> Result<(), Error> {
-        tx.put_aggregation_job(&aggregation_job_info.aggregation_job)
+        let job_id = tx
+            .put_aggregation_job(&aggregation_job_info.aggregation_job)
             .await?;
 
         try_join_all(
             aggregation_job_info
                 .report_aggregations
                 .iter()
-                .map(|ra| async { tx.put_report_aggregation(ra.report_aggregation()).await }),
+                .map(|ra| async {
+                    let ra = ra
+                        .report_aggregation
+                        .clone()
+                        .into_report_aggregation(job_id);
+                    tx.put_report_aggregation(&ra).await
+                }),
         )
         .await?;
 
@@ -437,7 +449,7 @@ where
 
     fn update_batch_aggregation_for_agg_job(
         batch_aggregation: &mut BatchAggregation<SEED_SIZE, B, A>,
-        aggregation_job: &AggregationJob<SEED_SIZE, B, A>,
+        aggregation_job: &UnwrittenAggregationJob<SEED_SIZE, B, A>,
     ) -> Result<(), Error> {
         // For new writes (inserts) of aggregation jobs in a non-terminal state, increment
         // aggregation_jobs_created.
@@ -925,7 +937,8 @@ where
 
 /// Abstracts over representations of an aggregation job.
 ///
-/// Implemented by [`AggregationJob`], used for both inserting new jobs and updating existing ones.
+/// Implemented by [`AggregationJob`] (for updating existing jobs) and [`UnwrittenAggregationJob`]
+/// (for inserting new jobs).
 #[async_trait]
 pub trait AggregationJobWrite<AggregationParam, PartialBatchIdentifier>: Clone + Debug {
     fn dap_id(&self) -> AggregationJobId;
@@ -940,16 +953,19 @@ pub trait AggregationJobWrite<AggregationParam, PartialBatchIdentifier>: Clone +
     fn with_state(&self, state: AggregationJobState) -> Self;
 }
 
+/// [`AggregationJob`] and [`UnwrittenAggregationJob`] are type aliases of [`AggregationJobBase`] so
+/// this impl covers both types.
 #[async_trait]
-impl<const SEED_SIZE: usize, B, A>
+impl<const SEED_SIZE: usize, B, A, D>
     AggregationJobWrite<A::AggregationParam, B::PartialBatchIdentifier>
-    for AggregationJob<SEED_SIZE, B, A>
+    for AggregationJobBase<SEED_SIZE, B, A, D>
 where
     B: AccumulableBatchMode,
     A: AsyncAggregator<SEED_SIZE>,
+    D: Copy + Debug + Send + Sync,
 {
     fn dap_id(&self) -> AggregationJobId {
-        *self.id()
+        self.dap_id()
     }
 
     fn aggregation_parameter(&self) -> &A::AggregationParam {
@@ -971,8 +987,9 @@ where
 
 /// Abstracts over multiple representations of a report aggregation.
 ///
-/// Implemented by [`ReportAggregationMetadata`] (for initial leader writes) and
-/// [`ReportAggregation`] (for helper initial writes and updating existing report aggregations).
+/// Implemented by [`UnwrittenReportAggregation`] (for initial helper writes),
+/// [`ReportAggregationMetadata`] (for initial leader writes) and [`ReportAggregation`] (for
+/// updating existing report aggregations).
 #[async_trait]
 pub trait ReportAggregationWrite: Clone + Debug + Send + Sync {
     /// Returns the order of this report aggregation in its aggregation job.
@@ -1003,9 +1020,11 @@ pub trait ReportAggregationWrite: Clone + Debug + Send + Sync {
     }
 }
 
+/// [`ReportAggregation`] and [`UnwrittenReportAggregation`] are type aliases of
+/// [`ReportAggregationBase`] so this impl covers both types.
 #[async_trait]
-impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>> ReportAggregationWrite
-    for ReportAggregation<SEED_SIZE, A>
+impl<const SEED_SIZE: usize, A: AsyncAggregator<SEED_SIZE>, D: Copy + Debug + Sync + Send>
+    ReportAggregationWrite for ReportAggregationBase<SEED_SIZE, A, D>
 {
     fn ord(&self) -> u64 {
         self.ord()
