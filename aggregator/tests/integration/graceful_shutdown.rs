@@ -324,7 +324,6 @@ async fn aggregator_shutdown() {
         hpke_config_ciphersuite_priority: HpkeKeypairCache::HPKE_ALGORITHM_PRIORITY_NO_PREFERENCE,
         task_cache_ttl_s: None,
         task_cache_capacity: None,
-        log_forbidden_mutations: None,
         helper_aggregation_request_queue: None,
     };
 

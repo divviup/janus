@@ -5,7 +5,6 @@ use std::{
     collections::{HashMap, HashSet},
     fmt::Debug,
     panic,
-    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration as StdDuration, Instant},
 };
@@ -107,7 +106,6 @@ use crate::{
         TASK_AGGREGATOR_CACHE_DEFAULT_TTL, TaskAggregatorCache,
     },
     config::TaskprovConfig,
-    diagnostic::AggregationJobInitForbiddenMutationEvent,
     metrics::{
         aggregate_step_failure_counter, aggregated_report_share_dimension_histogram,
         early_report_clock_skew_histogram, keypair_use_counter, past_report_clock_skew_histogram,
@@ -254,12 +252,6 @@ pub struct Config {
 
     /// Configuration for the taskprov extension.
     pub taskprov_config: TaskprovConfig,
-
-    /// If set, forbidden mutations of resources (e.g., re-using the same aggregation job ID but
-    /// with different reports in it) will be logged to files under this path when detected.
-    ///
-    /// This option is not stable, and not subject to Janus' typical API/config stability promises.
-    pub log_forbidden_mutations: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -277,7 +269,6 @@ impl Default for Config {
             taskprov_config: TaskprovConfig::default(),
             task_cache_ttl: TASK_AGGREGATOR_CACHE_DEFAULT_TTL,
             task_cache_capacity: TASK_AGGREGATOR_CACHE_DEFAULT_CAPACITY,
-            log_forbidden_mutations: None,
         }
     }
 }
@@ -488,7 +479,6 @@ impl Aggregator {
                 self.cfg.task_counter_shard_count,
                 aggregation_job_id,
                 taskprov_task_config.is_some(),
-                self.cfg.log_forbidden_mutations.clone(),
                 req_bytes,
             )
             .await
@@ -1146,7 +1136,6 @@ impl TaskAggregator {
         task_counter_shard_count: u64,
         aggregation_job_id: &AggregationJobId,
         require_taskbind_extension: bool,
-        log_forbidden_mutations: Option<PathBuf>,
         req_bytes: &[u8],
     ) -> Result<Option<AggregationJobResp>, Error> {
         self.vdaf_ops
@@ -1159,7 +1148,6 @@ impl TaskAggregator {
                 task_counter_shard_count,
                 aggregation_job_id,
                 require_taskbind_extension,
-                log_forbidden_mutations,
                 req_bytes,
             )
             .await
@@ -1562,7 +1550,6 @@ impl VdafOps {
         task_counter_shard_count: u64,
         aggregation_job_id: &AggregationJobId,
         require_taskbind_extension: bool,
-        log_forbidden_mutations: Option<PathBuf>,
         req_bytes: &[u8],
     ) -> Result<Option<AggregationJobResp>, Error> {
         match task.batch_mode() {
@@ -1582,7 +1569,6 @@ impl VdafOps {
                         task_counter_shard_count,
                         aggregation_job_id,
                         require_taskbind_extension,
-                        log_forbidden_mutations,
                         req_bytes,
                     )
                     .await
@@ -1604,7 +1590,6 @@ impl VdafOps {
                         task_counter_shard_count,
                         aggregation_job_id,
                         require_taskbind_extension,
-                        log_forbidden_mutations,
                         req_bytes,
                     )
                     .await
@@ -2113,10 +2098,6 @@ impl VdafOps {
         task_id: &TaskId,
         request_hash: [u8; 32],
         mutating_aggregation_job: &UnwrittenAggregationJob<SEED_SIZE, B, A>,
-        mutating_report_aggregations: impl IntoIterator<
-            Item = &UnwrittenReportAggregation<SEED_SIZE, A>,
-        >,
-        log_forbidden_mutations: Option<PathBuf>,
     ) -> Result<Option<Vec<VerifyResp>>, datastore::Error>
     where
         B: AccumulableBatchMode,
@@ -2140,68 +2121,6 @@ impl VdafOps {
         }
 
         if existing_aggregation_job.last_request_hash() != Some(request_hash) {
-            if let Some(log_forbidden_mutations) = log_forbidden_mutations {
-                let original_report_ids: Vec<_> = tx
-                    .get_report_aggregations_for_aggregation_job(
-                        vdaf,
-                        &Role::Helper,
-                        task_id,
-                        existing_aggregation_job.datastore_id(),
-                    )
-                    .await?
-                    .iter()
-                    .map(|ra| *ra.report_id())
-                    .collect();
-                let mutating_request_report_ids: Vec<_> = mutating_report_aggregations
-                    .into_iter()
-                    .map(|ra| *ra.report_id())
-                    .collect();
-                let event = AggregationJobInitForbiddenMutationEvent {
-                    task_id: *task_id,
-                    aggregation_job_id: mutating_aggregation_job.dap_id(),
-                    original_request_hash: existing_aggregation_job.last_request_hash(),
-                    original_report_ids,
-                    original_batch_id: format!(
-                        "{:?}",
-                        existing_aggregation_job.partial_batch_identifier()
-                    ),
-                    original_aggregation_parameter: existing_aggregation_job
-                        .aggregation_parameter()
-                        .get_encoded()
-                        .map_err(|e| datastore::Error::User(e.into()))?,
-                    mutating_request_hash: Some(request_hash),
-                    mutating_request_report_ids,
-                    mutating_request_batch_id: format!(
-                        "{:?}",
-                        mutating_aggregation_job.partial_batch_identifier()
-                    ),
-                    mutating_request_aggregation_parameter: mutating_aggregation_job
-                        .aggregation_parameter()
-                        .get_encoded()
-                        .map_err(|e| datastore::Error::User(e.into()))?,
-                };
-                let event_id = crate::diagnostic::write_event(
-                    log_forbidden_mutations,
-                    "agg-job-illegal-mutation",
-                    event,
-                )
-                .await
-                .map(|event_id| format!("{event_id:?}"))
-                .unwrap_or_else(|error| {
-                    tracing::error!(?error, "failed to write hash mismatch event");
-                    "no event id".to_string()
-                });
-
-                tracing::info!(
-                    ?event_id,
-                    original_request_hash = existing_aggregation_job
-                        .last_request_hash()
-                        .map(hex::encode),
-                    mutating_request_hash = hex::encode(request_hash),
-                    "request hash mismatch on retried aggregation job request",
-                );
-            }
-
             return Err(datastore::Error::User(
                 Error::ForbiddenMutation {
                     resource_type: "aggregation job",
@@ -2240,7 +2159,6 @@ impl VdafOps {
         task_counter_shard_count: u64,
         aggregation_job_id: &AggregationJobId,
         require_taskbind_extension: bool,
-        log_forbidden_mutations: Option<PathBuf>,
         req_bytes: &[u8],
     ) -> Result<Option<AggregationJobResp>, Error>
     where
@@ -2264,7 +2182,6 @@ impl VdafOps {
             task_counter_shard_count,
             aggregation_job_id,
             require_taskbind_extension,
-            log_forbidden_mutations,
             req,
             request_hash,
         )
@@ -2286,7 +2203,6 @@ impl VdafOps {
         task_counter_shard_count: u64,
         aggregation_job_id: &AggregationJobId,
         require_taskbind_extension: bool,
-        log_forbidden_mutations: Option<PathBuf>,
         req: AggregationJobInitializeReq,
         request_hash: [u8; 32],
     ) -> Result<Option<AggregationJobResp>, Error>
@@ -2381,7 +2297,6 @@ impl VdafOps {
                     task,
                     batch_aggregation_shard_count,
                     task_counter_shard_count,
-                    log_forbidden_mutations,
                     request_hash,
                     aggregation_job,
                     report_aggregations,
@@ -2397,7 +2312,6 @@ impl VdafOps {
                     task,
                     batch_aggregation_shard_count,
                     task_counter_shard_count,
-                    log_forbidden_mutations,
                     request_hash,
                     aggregation_job,
                     report_aggregations,
@@ -2418,7 +2332,6 @@ impl VdafOps {
         task: &AggregatorTask,
         batch_aggregation_shard_count: u64,
         task_counter_shard_count: u64,
-        log_forbidden_mutations: Option<PathBuf>,
         request_hash: [u8; 32],
         aggregation_job: UnwrittenAggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<UnwrittenReportAggregation<SEED_SIZE, A>>,
@@ -2435,8 +2348,6 @@ impl VdafOps {
                 let vdaf = vdaf.clone();
                 let task_id = *task.id();
                 let aggregation_job = aggregation_job.clone();
-                let report_aggregations = Arc::clone(&report_aggregations);
-                let log_forbidden_mutations = log_forbidden_mutations.clone();
 
                 Box::pin(async move {
                     Self::check_aggregate_init_idempotency(
@@ -2445,8 +2356,6 @@ impl VdafOps {
                         &task_id,
                         request_hash,
                         &aggregation_job,
-                        report_aggregations.iter(),
-                        log_forbidden_mutations,
                     )
                     .await
                 })
@@ -2478,7 +2387,6 @@ impl VdafOps {
             task,
             batch_aggregation_shard_count,
             task_counter_shard_count,
-            log_forbidden_mutations,
             request_hash,
             aggregation_job,
             report_aggregations,
@@ -2496,7 +2404,6 @@ impl VdafOps {
         task: &AggregatorTask,
         batch_aggregation_shard_count: u64,
         task_counter_shard_count: u64,
-        log_forbidden_mutations: Option<PathBuf>,
         request_hash: [u8; 32],
         aggregation_job: UnwrittenAggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<UnwrittenReportAggregation<SEED_SIZE, A>>,
@@ -2512,7 +2419,6 @@ impl VdafOps {
             task,
             batch_aggregation_shard_count,
             task_counter_shard_count,
-            log_forbidden_mutations,
             request_hash,
             aggregation_job.with_state(AggregationJobState::Active),
             report_aggregations
@@ -2532,7 +2438,6 @@ impl VdafOps {
         task: &AggregatorTask,
         batch_aggregation_shard_count: u64,
         task_counter_shard_count: u64,
-        log_forbidden_mutations: Option<PathBuf>,
         request_hash: [u8; 32],
         aggregation_job: UnwrittenAggregationJob<SEED_SIZE, B, A>,
         report_aggregations: Vec<
@@ -2554,7 +2459,6 @@ impl VdafOps {
                 let aggregation_job = aggregation_job.clone();
                 let report_aggregations = Arc::clone(&report_aggregations);
                 let task_aggregation_counters = task_aggregation_counters.clone();
-                let log_forbidden_mutations = log_forbidden_mutations.clone();
 
                 Box::pin(async move {
                     // Check if this is a repeated request, and if it is the same as before, send
@@ -2567,8 +2471,6 @@ impl VdafOps {
                         &task_id,
                         request_hash,
                         &aggregation_job,
-                        report_aggregations.iter().map(|ra| ra.report_aggregation()),
-                        log_forbidden_mutations,
                     )
                     .await?
                     {
