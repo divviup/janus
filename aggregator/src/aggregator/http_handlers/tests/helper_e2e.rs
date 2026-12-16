@@ -25,7 +25,7 @@ use crate::aggregator::{
 #[tokio::test]
 async fn helper_aggregation_report_share_replay() {
     let test_case = AggregateShareTestCase::builder()
-        .build_task(|task_builder| {
+        .with_task(|task_builder| {
             task_builder
                 .with_batch_mode(BatchMode::LeaderSelected {
                     batch_time_window_size: None,

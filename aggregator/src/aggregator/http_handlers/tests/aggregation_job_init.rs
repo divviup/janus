@@ -752,7 +752,7 @@ async fn init_sync() {
 #[tokio::test]
 async fn init_async() {
     let test_case = AggregationJobInitTestCase::builder()
-        .build_task(|task_builder| {
+        .with_task(|task_builder| {
             task_builder.with_helper_aggregation_mode(AggregationMode::Asynchronous)
         })
         .build()
@@ -893,7 +893,7 @@ async fn init_async() {
 #[tokio::test]
 async fn leader_selected_batch_already_collected() {
     let test_case = AggregationJobInitTestCase::builder()
-        .build_task(|task_builder| task_builder.with_batch_mode(BatchMode::leader_selected()))
+        .with_task(|task_builder| task_builder.with_batch_mode(BatchMode::leader_selected()))
         .build()
         .await;
 
@@ -964,7 +964,7 @@ async fn leader_selected_batch_already_collected() {
 #[tokio::test]
 async fn leader_selected_missing_batch_id() {
     let test_case = AggregationJobInitTestCase::builder()
-        .build_task(|task_builder| task_builder.with_batch_mode(BatchMode::leader_selected()))
+        .with_task(|task_builder| task_builder.with_batch_mode(BatchMode::leader_selected()))
         .build()
         .await;
 
@@ -998,7 +998,7 @@ async fn leader_selected_missing_batch_id() {
 #[tokio::test]
 async fn leader_selected_malformed_batch_id() {
     let test_case = AggregationJobInitTestCase::builder()
-        .build_task(|task_builder| task_builder.with_batch_mode(BatchMode::leader_selected()))
+        .with_task(|task_builder| task_builder.with_batch_mode(BatchMode::leader_selected()))
         .build()
         .await;
 
@@ -1035,7 +1035,7 @@ async fn leader_selected_malformed_batch_id() {
 #[tokio::test]
 async fn verify_init_failed() {
     let test_case = AggregationJobInitTestCase::builder()
-        .build_task(|task_builder| task_builder.with_vdaf(VdafInstance::FakeFailsVerifyInit))
+        .with_task(|task_builder| task_builder.with_vdaf(VdafInstance::FakeFailsVerifyInit))
         .build()
         .await;
 
@@ -1072,7 +1072,7 @@ async fn verify_init_failed() {
 #[tokio::test]
 async fn verify_step_failed() {
     let test_case = AggregationJobInitTestCase::builder()
-        .build_task(|task_builder| task_builder.with_vdaf(VdafInstance::FakeFailsVerifyStep))
+        .with_task(|task_builder| task_builder.with_vdaf(VdafInstance::FakeFailsVerifyStep))
         .build()
         .await;
 
@@ -1152,7 +1152,7 @@ async fn partially_replayed_aggregation_init() {
     // We then send an aggregate share request for the batch ID. It should succeed and all five
     // reports should be included.
     let test_case = AggregateShareTestCase::builder()
-        .build_task(|task_builder| {
+        .with_task(|task_builder| {
             task_builder
                 .with_batch_mode(BatchMode::LeaderSelected {
                     batch_time_window_size: None,

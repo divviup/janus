@@ -1081,7 +1081,7 @@ pub mod test_util {
         /// Set the VDAF to be used in the eventual test case.
         ///
         /// A `VdafInstance` corresponding to this value MUST be set on this test case's task using
-        /// [`Self::build_task`].
+        /// [`Self::with_task`].
         pub fn with_vdaf(self, vdaf: dummy::Vdaf) -> Self {
             Self { vdaf, ..self }
         }
@@ -1100,7 +1100,7 @@ pub mod test_util {
             }
         }
 
-        pub fn build_task<F: FnMut(TaskBuilder) -> TaskBuilder>(self, mut f: F) -> Self {
+        pub fn with_task<F: FnMut(TaskBuilder) -> TaskBuilder>(self, mut f: F) -> Self {
             Self {
                 task_builder: f(self.task_builder),
                 ..self
@@ -1142,7 +1142,7 @@ mod tests {
     #[tokio::test]
     async fn malformed_authorization_header(#[case] header_value: &'static str) {
         let test_case = AggregationJobInitTestCase::builder()
-            .build_task(|task_builder| {
+            .with_task(|task_builder| {
                 task_builder.with_aggregator_auth_token(AuthenticationToken::DapAuth(random()))
             })
             .build()
@@ -1310,7 +1310,7 @@ mod tests {
         // We set up a multi-step VDAF in this test so that the aggregation job won't finish on the
         // first step.
         let test_case = AggregationJobInitTestCase::builder()
-            .build_task(|task_builder| task_builder.with_vdaf(VdafInstance::Fake { rounds: 2 }))
+            .with_task(|task_builder| task_builder.with_vdaf(VdafInstance::Fake { rounds: 2 }))
             .with_vdaf(dummy::Vdaf::new(2))
             .build()
             .await;
@@ -1425,7 +1425,7 @@ mod tests {
 
         let test_case = AggregationJobInitTestCase::builder()
             .with_clock(clock.clone())
-            .build_task(|task_builder| {
+            .with_task(|task_builder| {
                 task_builder
                     .with_time_precision(time_precision)
                     .with_task_interval(Some(
@@ -1503,7 +1503,7 @@ mod tests {
         // We set up a multi-step VDAF in this test so that the aggregation job won't finish on the
         // first step.
         let test_case = AggregationJobInitTestCase::builder()
-            .build_task(|task_builder| task_builder.with_vdaf(VdafInstance::Fake { rounds: 2 }))
+            .with_task(|task_builder| task_builder.with_vdaf(VdafInstance::Fake { rounds: 2 }))
             .with_vdaf(dummy::Vdaf::new(2))
             .build()
             .await;
@@ -1528,7 +1528,7 @@ mod tests {
 
         let test_case = AggregationJobInitTestCase::builder()
             .with_clock(clock.clone())
-            .build_task(|task_builder| {
+            .with_task(|task_builder| {
                 task_builder
                     .with_time_precision(time_precision)
                     .with_task_interval(Some(

@@ -512,7 +512,7 @@ async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collec
         .with_clock(clock.clone())
         .with_aggregation_job_test_state(None)
         .with_vdaf_rounds(1)
-        .build_task(|task_builder| {
+        .with_task(|task_builder| {
             task_builder
                 .with_time_precision(time_precision_const)
                 .with_report_expiry_age(Some(report_expiry_age))
@@ -743,7 +743,7 @@ async fn leader_sync_time_interval_aggregation_job_init_partially_garbage_collec
 #[tokio::test]
 async fn leader_sync_leader_selected_aggregation_job_init_single_step() {
     let mut test_case = AggregationJobDriverTestCase::builder()
-        .build_task(|task_builder| task_builder.with_batch_mode(BatchMode::leader_selected()))
+        .with_task(|task_builder| task_builder.with_batch_mode(BatchMode::leader_selected()))
         .with_vdaf_rounds(1)
         .build()
         .await;
@@ -819,7 +819,7 @@ async fn leader_sync_leader_selected_aggregation_job_init_single_step() {
 #[tokio::test]
 async fn leader_sync_leader_selected_aggregation_job_init_two_steps() {
     let mut test_case = AggregationJobDriverTestCase::builder()
-        .build_task(|task_builder| task_builder.with_batch_mode(BatchMode::leader_selected()))
+        .with_task(|task_builder| task_builder.with_batch_mode(BatchMode::leader_selected()))
         .build()
         .await;
 
@@ -988,7 +988,7 @@ async fn leader_sync_time_interval_aggregation_job_continue() {
 #[tokio::test]
 async fn leader_sync_leader_selected_aggregation_job_continue() {
     let mut test_case = AggregationJobDriverTestCase::builder()
-        .build_task(|task_builder| task_builder.with_batch_mode(BatchMode::leader_selected()))
+        .with_task(|task_builder| task_builder.with_batch_mode(BatchMode::leader_selected()))
         .with_aggregation_job_test_state(Some(AggregationJobDriverTestInitialState::Continue))
         .build()
         .await;
@@ -1529,7 +1529,7 @@ async fn helper_async_init_processing_to_finished() {
         .with_aggregation_job_test_state(Some(
             AggregationJobDriverTestInitialState::HelperInitProcessing,
         ))
-        .build_task(|task_builder| {
+        .with_task(|task_builder| {
             task_builder.with_helper_aggregation_mode(AggregationMode::Asynchronous)
         })
         .build()
@@ -1578,7 +1578,7 @@ async fn helper_async_init_processing_to_continue() {
         .with_aggregation_job_test_state(Some(
             AggregationJobDriverTestInitialState::HelperInitProcessing,
         ))
-        .build_task(|task_builder| {
+        .with_task(|task_builder| {
             task_builder.with_helper_aggregation_mode(AggregationMode::Asynchronous)
         })
         .build()
@@ -1629,7 +1629,7 @@ async fn helper_async_continue_processing_to_finished() {
         .with_aggregation_job_test_state(Some(
             AggregationJobDriverTestInitialState::HelperContinueProcessing,
         ))
-        .build_task(|task_builder| {
+        .with_task(|task_builder| {
             task_builder.with_helper_aggregation_mode(AggregationMode::Asynchronous)
         })
         .build()
