@@ -561,7 +561,12 @@ pub mod test_util {
     use janus_aggregator_core::{
         AsyncAggregator,
         batch_mode::AccumulableBatchMode,
-        datastore::{Datastore, models::AggregationJob},
+        datastore::{
+            Datastore,
+            models::{
+                AggregationJob, AggregationJobState, ReportAggregation, ReportAggregationState,
+            },
+        },
         task::{
             AggregationMode, AggregatorTask, BatchMode,
             test_util::{Task, TaskBuilder},
@@ -574,9 +579,9 @@ pub mod test_util {
         vdaf::VdafInstance,
     };
     use janus_messages::{
-        AggregationJobId, AggregationJobInitializeReq, AggregationJobResp, Duration, Extension,
-        HpkeConfig, MediaType, ReportMetadata, ReportShare, Role, TimePrecision, VerifyInit,
-        VerifyStepResult,
+        AggregationJobId, AggregationJobInitializeReq, AggregationJobResp, AggregationJobStep,
+        Duration, Extension, HpkeConfig, Interval, MediaType, ReportMetadata, ReportShare, Role,
+        TimePrecision, VerifyInit, VerifyResp, VerifyStepResult, batch_mode::TimeInterval,
     };
     use prio::{
         codec::Encode,
@@ -730,6 +735,7 @@ pub mod test_util {
         pub task: Task,
         pub vdaf: dummy::Vdaf,
         pub verify_init_generator: VerifyInitGenerator<0, dummy::Vdaf>,
+        pub generated_reports: Vec<(VerifyInit, VdafTranscript<0, dummy::Vdaf>)>,
         pub aggregation_job_id: AggregationJobId,
         pub aggregation_job_init_req: AggregationJobInitializeReq,
         pub aggregation_param: dummy::AggregationParam,
@@ -750,6 +756,7 @@ pub mod test_util {
                 role: Role::Helper,
                 vdaf: dummy::Vdaf::new(1),
                 clock: MockClock::default(),
+                aggregation_job_state: None,
             }
         }
 
@@ -820,6 +827,44 @@ pub mod test_util {
             assert_eq!(response.status(), expected_status);
         }
 
+        pub async fn get_aggregation_job(
+            &self,
+            step: Option<AggregationJobStep>,
+        ) -> http::Response<Body> {
+            let uri = self
+                .task
+                .aggregation_job_uri(self.aggregation_job_id, step)
+                .unwrap();
+            let uri = match uri.query() {
+                Some(query) => format!("{}?{}", uri.path(), query),
+                None => uri.path().to_string(),
+            };
+
+            let req = Request::get(uri)
+                .with_authentication_token(self.task.aggregator_auth_token())
+                .body(Body::empty())
+                .unwrap();
+            self.http_handler_test
+                .router
+                .clone()
+                .oneshot(req)
+                .await
+                .unwrap()
+        }
+
+        pub async fn get_aggregation_job_and_decode(
+            &self,
+            step: Option<AggregationJobStep>,
+        ) -> AggregationJobResp {
+            let mut response = self.get_aggregation_job(step).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.headers().get(http::header::CONTENT_TYPE).unwrap(),
+                AggregationJobResp::MEDIA_TYPE
+            );
+            decode_response_body(&mut response).await
+        }
+
         pub async fn get_datastore_aggregation_job<B: AccumulableBatchMode>(
             &self,
             aggregation_job_id: AggregationJobId,
@@ -849,11 +894,21 @@ pub mod test_util {
         }
     }
 
+    /// Initial states a test case can be provisioned with.
+    #[derive(Copy, Clone)]
+    pub enum AggregationJobTestInitialState {
+        /// Awaiting a request from leader.
+        AwaitingRequest,
+        /// Active, ready to be run asynchronously.
+        Active,
+    }
+
     pub struct AggregationJobInitTestCaseBuilder {
         task_builder: TaskBuilder,
         vdaf: dummy::Vdaf,
         role: Role,
         clock: MockClock,
+        aggregation_job_state: Option<AggregationJobTestInitialState>,
     }
 
     impl AggregationJobInitTestCaseBuilder {
@@ -890,24 +945,121 @@ pub mod test_util {
                 aggregation_param,
             );
 
-            let verify_inits = Vec::from([
-                verify_init_generator.next(&13).0,
-                verify_init_generator.next(&13).0,
+            let generated_reports = Vec::from([
+                verify_init_generator.next(&13),
+                verify_init_generator.next(&13),
             ]);
 
+            let aggregation_job_id = random();
             let aggregation_job_init_req = AggregationJobInitializeReq::new(
                 0,
                 aggregation_param.get_encoded().unwrap(),
                 Vec::new(),
-                verify_inits.clone(),
+                generated_reports.iter().map(|(vi, _)| vi.clone()).collect(),
             );
+
+            if let Some(initial_state) = self.aggregation_job_state {
+                http_handler_test
+                    .datastore
+                    .run_unnamed_tx(|tx| {
+                        let task_id = *task.id();
+                        let verify_inits = generated_reports.clone();
+
+                        Box::pin(async move {
+                            for report_metadata in verify_inits
+                                .iter()
+                                .map(|(vi, _)| vi.report_share().metadata())
+                            {
+                                tx.put_scrubbed_report(
+                                    &task_id,
+                                    report_metadata.id(),
+                                    report_metadata.time(),
+                                )
+                                .await
+                                .unwrap();
+                            }
+
+                            tx.put_aggregation_job(
+                                &AggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                                    task_id,
+                                    aggregation_job_id,
+                                    aggregation_param,
+                                    (),
+                                    Interval::minimal(
+                                        *verify_inits[0].0.report_share().metadata().time(),
+                                    )
+                                    .unwrap(),
+                                    match initial_state {
+                                        AggregationJobTestInitialState::AwaitingRequest => {
+                                            AggregationJobState::AwaitingRequest
+                                        }
+                                        AggregationJobTestInitialState::Active => {
+                                            AggregationJobState::Active
+                                        }
+                                    },
+                                    AggregationJobStep::from(0),
+                                ),
+                            )
+                            .await
+                            .unwrap();
+
+                            for (ord, (verify_init, transcript)) in verify_inits.iter().enumerate()
+                            {
+                                let ra = ReportAggregation::<0, dummy::Vdaf>::new(
+                                    task_id,
+                                    aggregation_job_id,
+                                    *verify_init.report_share().metadata().id(),
+                                    *verify_init.report_share().metadata().time(),
+                                    ord as u64,
+                                    match initial_state {
+                                        AggregationJobTestInitialState::AwaitingRequest => {
+                                            Some(VerifyResp::new(
+                                                *verify_init.report_share().metadata().id(),
+                                                VerifyStepResult::Continue {
+                                                    message: transcript.helper_verify_transitions
+                                                        [0]
+                                                    .message()
+                                                    .unwrap()
+                                                    .clone(),
+                                                },
+                                            ))
+                                        }
+                                        AggregationJobTestInitialState::Active => None,
+                                    },
+                                    match initial_state {
+                                        AggregationJobTestInitialState::AwaitingRequest => {
+                                            ReportAggregationState::Finished
+                                        }
+                                        AggregationJobTestInitialState::Active => {
+                                            ReportAggregationState::HelperInitProcessing {
+                                                verify_init: VerifyInit::new(
+                                                    verify_init.report_share().clone(),
+                                                    transcript.leader_verify_transitions[0]
+                                                        .message()
+                                                        .unwrap()
+                                                        .clone(),
+                                                ),
+                                                require_taskbind_extension: false,
+                                            }
+                                        }
+                                    },
+                                );
+                                tx.put_report_aggregation(&ra).await.unwrap();
+                            }
+                            Ok(())
+                        })
+                    })
+                    .await
+                    .unwrap();
+            }
 
             AggregationJobInitTestCase {
                 http_handler_test,
                 task,
                 vdaf: self.vdaf,
                 verify_init_generator,
-                aggregation_job_id: random(),
+                generated_reports,
+                aggregation_job_id,
                 aggregation_job_init_req,
                 aggregation_param,
             }
@@ -927,6 +1079,16 @@ pub mod test_util {
 
         pub fn with_clock(self, clock: MockClock) -> Self {
             Self { clock, ..self }
+        }
+
+        pub fn with_aggregation_job_state(
+            self,
+            aggregation_job_state: AggregationJobTestInitialState,
+        ) -> Self {
+            Self {
+                aggregation_job_state: Some(aggregation_job_state),
+                ..self
+            }
         }
 
         pub fn build_task<F: FnMut(TaskBuilder) -> TaskBuilder>(self, mut f: F) -> Self {
