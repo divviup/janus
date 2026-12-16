@@ -542,6 +542,10 @@ impl AggregationJobState {
         self.is_deleted() || self.is_abandoned() || self.is_finished()
     }
 
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Active)
+    }
+
     pub fn is_deleted(&self) -> bool {
         matches!(self, Self::Deleted { .. })
     }
