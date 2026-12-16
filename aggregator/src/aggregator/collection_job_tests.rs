@@ -766,7 +766,7 @@ impl CollectionJobTestCaseBuilder {
         Self { role, ..self }
     }
 
-    pub(super) fn build_task<F: FnMut(TaskBuilder) -> TaskBuilder>(self, mut f: F) -> Self {
+    pub(super) fn with_task<F: FnMut(TaskBuilder) -> TaskBuilder>(self, mut f: F) -> Self {
         Self {
             task_builder: f(self.task_builder),
             ..self
@@ -795,7 +795,7 @@ async fn collection_job_success_leader_selected() {
     // attempt to collect another current batch, which must fail as there are no more outstanding
     // batches.
     let mut test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::leader_selected()))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::leader_selected()))
         .build()
         .await;
     let (batch_id_1, batch_id_2, spanned_interval) =
@@ -843,7 +843,7 @@ async fn collection_job_success_leader_selected() {
 #[tokio::test]
 async fn collection_job_post_idempotence_time_interval() {
     let test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
     // Seed DB with reports, aggregations, etc. corresponding to the two time intervals used later
@@ -939,7 +939,7 @@ async fn collection_job_post_idempotence_time_interval_mutate_aggregation_param(
     // Create a collection job for some time interval, then try to create another, varying the
     // aggregation parameter. It should fail due to batch overlap.
     let test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
     test_case
@@ -967,7 +967,7 @@ async fn collection_job_post_idempotence_time_interval_mutate_aggregation_param(
 #[tokio::test]
 async fn collection_job_post_idempotence_leader_selected() {
     let mut test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::leader_selected()))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::leader_selected()))
         .build()
         .await;
     let (batch_id_1, batch_id_2, _) = test_case.setup_leader_selected_current_batch().await;
@@ -1072,7 +1072,7 @@ async fn collection_job_post_idempotence_leader_selected() {
 #[tokio::test]
 async fn collection_job_post_idempotence_leader_selected_mutate_aggregation_param() {
     let mut test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::leader_selected()))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::leader_selected()))
         .build()
         .await;
     test_case.setup_leader_selected_current_batch().await;
@@ -1102,7 +1102,7 @@ async fn collection_job_post_idempotence_leader_selected_mutate_aggregation_para
 #[tokio::test]
 async fn collection_job_post_idempotence_leader_selected_no_extra_reports() {
     let mut test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::leader_selected()))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::leader_selected()))
         .build()
         .await;
     test_case.setup_leader_selected_current_batch().await;
@@ -1147,7 +1147,7 @@ async fn collection_job_post_idempotence_leader_selected_no_extra_reports() {
 #[tokio::test]
 async fn collection_job_batch_mode_misaligned() {
     let test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
     test_case

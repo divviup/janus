@@ -19,7 +19,7 @@ use crate::aggregator::{
 async fn collection_job_post_request_to_helper() {
     let test_case = CollectionJobTestCase::builder()
         .with_role(Role::Helper)
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
     test_case
@@ -59,7 +59,7 @@ async fn collection_job_post_request_to_helper() {
 #[tokio::test]
 async fn collection_job_post_request_invalid_batch_interval() {
     let test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
     test_case
@@ -101,7 +101,7 @@ async fn collection_job_post_request_invalid_batch_interval() {
 #[tokio::test]
 async fn collection_job_post_request_invalid_aggregation_parameter() {
     let test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
     test_case
@@ -141,7 +141,7 @@ async fn collection_job_post_request_invalid_aggregation_parameter() {
 #[tokio::test]
 async fn collection_job_post_request_unsupported_extension() {
     let test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
 
@@ -179,7 +179,7 @@ async fn collection_job_post_request_unsupported_extension() {
 #[tokio::test]
 async fn collection_job_post_request_invalid_extension_order() {
     let test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
 
@@ -217,7 +217,7 @@ async fn collection_job_post_request_invalid_extension_order() {
 #[tokio::test]
 async fn collection_job_post_request_invalid_batch_size() {
     let test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| {
+        .with_task(|tb| {
             tb.with_min_batch_size(1)
                 .with_batch_mode(BatchMode::TimeInterval)
         })
@@ -247,7 +247,7 @@ async fn collection_job_post_request_invalid_batch_size() {
 #[tokio::test]
 async fn collection_job_post_request_unauthenticated() {
     let test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
     test_case
@@ -289,7 +289,7 @@ async fn collection_job_post_request_unauthenticated() {
 #[tokio::test]
 async fn collection_job_get_request_unauthenticated_collection_jobs() {
     let test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
     test_case
@@ -340,7 +340,7 @@ async fn collection_job_get_request_unauthenticated_collection_jobs() {
 #[tokio::test]
 async fn collection_job_success_time_interval() {
     let mut test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
 
@@ -367,7 +367,7 @@ async fn collection_job_success_time_interval() {
 #[tokio::test]
 async fn collection_job_get_request_no_such_collection_job() {
     let test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
     test_case
@@ -388,7 +388,7 @@ async fn collection_job_get_request_no_such_collection_job() {
 #[tokio::test]
 async fn collection_job_post_request_batch_queried_multiple_times() {
     let test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
     let interval = test_case
@@ -421,7 +421,7 @@ async fn collection_job_post_request_batch_queried_multiple_times() {
 #[tokio::test]
 async fn collection_job_post_request_batch_overlap() {
     let test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
     let interval = test_case
@@ -461,7 +461,7 @@ async fn collection_job_post_request_batch_overlap() {
 #[tokio::test]
 async fn recreate_deleted_collection_job_time_interval() {
     let mut test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
 
@@ -503,7 +503,7 @@ async fn recreate_deleted_collection_job_time_interval() {
 #[tokio::test]
 async fn recreate_deleted_collection_job_leader_selected() {
     let mut test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::leader_selected()))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::leader_selected()))
         .build()
         .await;
     let (batch_id_1, batch_id_2, spanned_interval) =
@@ -562,7 +562,7 @@ async fn recreate_deleted_collection_job_leader_selected() {
 async fn create_expired_collection_job_time_interval() {
     let expiry = Duration::from_time_precision_units(20);
     let test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| {
+        .with_task(|tb| {
             tb.with_batch_mode(BatchMode::TimeInterval)
                 .with_report_expiry_age(Some(expiry))
         })
@@ -609,7 +609,7 @@ async fn create_expired_collection_job_time_interval() {
 async fn recreate_expired_collection_job_time_interval() {
     let expiry = Duration::from_time_precision_units(20);
     let mut test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| {
+        .with_task(|tb| {
             tb.with_batch_mode(BatchMode::TimeInterval)
                 .with_report_expiry_age(Some(expiry))
         })
@@ -667,7 +667,7 @@ async fn recreate_expired_collection_job_time_interval() {
 async fn recreate_expired_collection_job_leader_selected() {
     let expiry = Duration::from_time_precision_units(20);
     let mut test_case = CollectionJobTestCase::builder()
-        .build_task(|tb| {
+        .with_task(|tb| {
             tb.with_batch_mode(BatchMode::leader_selected())
                 .with_report_expiry_age(Some(expiry))
         })

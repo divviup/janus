@@ -770,7 +770,7 @@ impl AggregationJobDriverTestCaseBuilder {
         }
     }
 
-    pub fn build_task<F: FnMut(TaskBuilder) -> TaskBuilder>(self, mut f: F) -> Self {
+    pub fn with_task<F: FnMut(TaskBuilder) -> TaskBuilder>(self, mut f: F) -> Self {
         Self {
             task_builder: f(self.task_builder),
             ..self
