@@ -362,7 +362,7 @@ impl AggregateShareTestCaseBuilder {
         Self { clock, ..self }
     }
 
-    pub(super) fn build_task<F: FnMut(TaskBuilder) -> TaskBuilder>(self, mut f: F) -> Self {
+    pub(super) fn with_task<F: FnMut(TaskBuilder) -> TaskBuilder>(self, mut f: F) -> Self {
         Self {
             task_builder: f(self.task_builder),
             ..self
@@ -422,7 +422,7 @@ pub(super) fn aggregate_share_id_from_response(
 #[tokio::test]
 async fn aggregate_share_request_invalid_batch_interval() {
     let test_case = AggregateShareTestCase::builder()
-        .build_task(|tb| {
+        .with_task(|tb| {
             tb.with_report_expiry_age(Some(Duration::from_seconds(
                 3600,
                 &TaskBuilder::DEFAULT_TIME_PRECISION,
@@ -494,7 +494,7 @@ async fn aggregate_share_request_invalid_batch_interval() {
 #[tokio::test]
 async fn aggregate_share_request() {
     let test_case = AggregateShareTestCase::builder()
-        .build_task(|tb| {
+        .with_task(|tb| {
             tb.with_time_precision(TimePrecision::from_seconds(500))
                 .with_min_batch_size(10)
         })
@@ -1092,7 +1092,7 @@ async fn aggregate_share_request_get_poll_after_post_leader_selected() {
     let client_timestamp_interval = Interval::minimal(Time::from_time_precision_units(0)).unwrap();
     let aggregation_param = dummy::AggregationParam(0);
     let test_case = AggregateShareTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::leader_selected()))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::leader_selected()))
         .with_leader_selected_batch_aggregation(LeaderSelectedBatchAggregationSetup {
             batch_id,
             client_timestamp_interval,
@@ -1138,7 +1138,7 @@ async fn aggregate_share_request_narrower_selector_than_query() {
     let aggregation_param = dummy::AggregationParam(0);
 
     let test_case = AggregateShareTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .with_time_interval_batch_aggregation(TimeIntervalBatchAggregationSetup {
             batch_interval: selected_interval,
             aggregation_param,
@@ -1209,7 +1209,7 @@ async fn aggregate_share_request_duplicate_with_different_query() {
     let selected_interval = Interval::minimal(Time::from_time_precision_units(3)).unwrap();
     let aggregation_param = dummy::AggregationParam(0);
     let test_case = AggregateShareTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .with_time_interval_batch_aggregation(TimeIntervalBatchAggregationSetup {
             batch_interval: selected_interval,
             aggregation_param,
@@ -1261,7 +1261,7 @@ async fn aggregate_share_request_same_id_different_batch() {
     .unwrap();
     let aggregation_param = dummy::AggregationParam(0);
     let test_case = AggregateShareTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .with_time_interval_batch_aggregation(TimeIntervalBatchAggregationSetup {
             batch_interval: first_interval,
             aggregation_param,
@@ -1333,7 +1333,7 @@ async fn aggregate_share_aad_task_configuration_mismatch_fails() {
     let batch_interval = Interval::minimal(Time::from_time_precision_units(0)).unwrap();
     let aggregation_param = dummy::AggregationParam(0);
     let test_case = AggregateShareTestCase::builder()
-        .build_task(|tb| {
+        .with_task(|tb| {
             tb.with_batch_mode(BatchMode::TimeInterval)
                 .with_min_batch_size(1)
         })
@@ -1395,7 +1395,7 @@ async fn aggregate_share_aad_task_configuration_mismatch_fails() {
 #[tokio::test]
 async fn aggregate_share_request_get_unrecognized_id() {
     let test_case = AggregateShareTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
 
@@ -1415,7 +1415,7 @@ async fn aggregate_share_request_get_unrecognized_id() {
 #[tokio::test]
 async fn aggregate_share_delete_nonexistant() {
     let test_case = AggregateShareTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
 
@@ -1435,7 +1435,7 @@ async fn aggregate_share_delete_nonexistant() {
 #[tokio::test]
 async fn aggregate_share_request_batch_selector_inconsistent_with_query() {
     let test_case = AggregateShareTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
 
@@ -1476,7 +1476,7 @@ async fn aggregate_share_request_batch_selector_inconsistent_with_query() {
 #[tokio::test]
 async fn aggregate_share_request_unsupported_extension() {
     let test_case = AggregateShareTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::TimeInterval))
         .build()
         .await;
 
@@ -1593,7 +1593,7 @@ async fn recreate_deleted_aggregate_share_leader_selected() {
     let batch_id = random();
 
     let test_case = AggregateShareTestCase::builder()
-        .build_task(|tb| tb.with_batch_mode(BatchMode::leader_selected()))
+        .with_task(|tb| tb.with_batch_mode(BatchMode::leader_selected()))
         .with_leader_selected_batch_aggregation(LeaderSelectedBatchAggregationSetup {
             batch_id,
             client_timestamp_interval: selected_interval,
@@ -1679,7 +1679,7 @@ async fn create_expired_aggregate_share_time_interval() {
 
     let test_case = AggregateShareTestCase::builder()
         .with_clock(clock.clone())
-        .build_task(|tb| tb.with_report_expiry_age(Some(expiry)))
+        .with_task(|tb| tb.with_report_expiry_age(Some(expiry)))
         .with_time_interval_batch_aggregation(TimeIntervalBatchAggregationSetup {
             batch_interval: selected_interval,
             aggregation_param,
@@ -1738,7 +1738,7 @@ async fn recreate_expired_aggregate_share_time_interval() {
 
     let test_case = AggregateShareTestCase::builder()
         .with_clock(clock.clone())
-        .build_task(|tb| tb.with_report_expiry_age(Some(expiry)))
+        .with_task(|tb| tb.with_report_expiry_age(Some(expiry)))
         .with_time_interval_batch_aggregation(TimeIntervalBatchAggregationSetup {
             batch_interval: selected_interval,
             aggregation_param,
@@ -1828,7 +1828,7 @@ async fn recreate_expired_aggregate_share_leader_selected() {
 
     let test_case = AggregateShareTestCase::builder()
         .with_clock(clock.clone())
-        .build_task(|tb| {
+        .with_task(|tb| {
             tb.with_batch_mode(BatchMode::leader_selected())
                 .with_report_expiry_age(Some(expiry))
         })
