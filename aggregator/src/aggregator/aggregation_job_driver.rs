@@ -240,7 +240,7 @@ where
                     let task_future = tx.get_aggregator_task(lease.leased().task_id());
                     let aggregation_job_future = tx.get_aggregation_job::<SEED_SIZE, B, A>(
                         lease.leased().task_id(),
-                        lease.leased().aggregation_job_id(),
+                        lease.leased().aggregation_job_datastore_id(),
                     );
 
                     let (task, aggregation_job) = try_join!(task_future, aggregation_job_future)?;
@@ -254,7 +254,7 @@ where
                         datastore::Error::User(
                             anyhow!(
                                 "couldn't find aggregation job {} for task {}",
-                                *lease.leased().aggregation_job_id(),
+                                lease.leased().aggregation_job_datastore_id(),
                                 *lease.leased().task_id(),
                             )
                             .into(),
@@ -266,7 +266,7 @@ where
                             &vdaf,
                             &Role::Leader,
                             lease.leased().task_id(),
-                            lease.leased().aggregation_job_id(),
+                            lease.leased().aggregation_job_datastore_id(),
                         )
                         .await?;
 
@@ -390,8 +390,8 @@ where
                 format!(
                     "unexpected combination of report aggregation states (saw_init = {saw_init},
                     saw_continue = {saw_continue}, saw_poll = {saw_poll},
-                    saw_finished = {saw_finished}, aggregation_job.id = {:?})",
-                    aggregation_job.id(),
+                    saw_finished = {saw_finished}, aggregation_job.dap_id = {:?})",
+                    aggregation_job.dap_id(),
                 )
                 .into(),
             )),
@@ -643,7 +643,7 @@ where
                 &self.http_client,
                 self.backoff.build(),
                 Method::PUT,
-                task.aggregation_job_uri(*aggregation_job.id(), None)?,
+                task.aggregation_job_uri(aggregation_job.dap_id(), None)?,
                 AGGREGATION_JOB_ROUTE,
                 Some(RequestBody {
                     content_type: AggregationJobInitializeReq::MEDIA_TYPE,
@@ -845,7 +845,7 @@ where
             &self.http_client,
             self.backoff.build(),
             Method::POST,
-            task.aggregation_job_uri(*aggregation_job.id(), None)?,
+            task.aggregation_job_uri(aggregation_job.dap_id(), None)?,
             AGGREGATION_JOB_ROUTE,
             Some(RequestBody {
                 content_type: AggregationJobContinueReq::MEDIA_TYPE,
@@ -945,7 +945,7 @@ where
             &self.http_client,
             self.backoff.build(),
             Method::GET,
-            task.aggregation_job_uri(*aggregation_job.id(), Some(aggregation_job.step()))?,
+            task.aggregation_job_uri(aggregation_job.dap_id(), Some(aggregation_job.step()))?,
             AGGREGATION_JOB_ROUTE,
             None,
             // The only way a task wouldn't have an aggregator auth token in it is in the taskprov
@@ -1481,8 +1481,8 @@ where
                 format!(
                     "unexpected combination of report aggregation states (saw_init = {saw_init},
                     saw_continue = {saw_continue}, saw_finished = {saw_finished},
-                    aggregation_job.id = {:?})",
-                    aggregation_job.id(),
+                    aggregation_job.dap_id = {:?})",
+                    aggregation_job.dap_id(),
                 )
                 .into(),
             )),
@@ -1706,7 +1706,7 @@ where
                         tx.get_aggregator_task(lease.leased().task_id()),
                         tx.get_aggregation_job::<SEED_SIZE, B, A>(
                             lease.leased().task_id(),
-                            lease.leased().aggregation_job_id()
+                            lease.leased().aggregation_job_datastore_id()
                         ),
                     )?;
 
@@ -1720,7 +1720,7 @@ where
                             datastore::Error::User(
                                 anyhow!(
                                     "couldn't find aggregation job {} for task {}",
-                                    lease.leased().aggregation_job_id(),
+                                    lease.leased().aggregation_job_datastore_id(),
                                     lease.leased().task_id()
                                 )
                                 .into(),
@@ -1733,7 +1733,7 @@ where
                             &vdaf,
                             &Role::Leader,
                             lease.leased().task_id(),
-                            lease.leased().aggregation_job_id(),
+                            lease.leased().aggregation_job_datastore_id(),
                         )
                         .await?
                         .into_iter()
@@ -1741,7 +1741,7 @@ where
                         .collect();
 
                     let aggregation_job_uri =
-                        task.aggregation_job_uri(*lease.leased().aggregation_job_id(), None);
+                        task.aggregation_job_uri(aggregation_job.dap_id(), None);
                     let aggregator_auth_token = task.aggregator_auth_token().cloned();
 
                     let mut aggregation_job_writer =

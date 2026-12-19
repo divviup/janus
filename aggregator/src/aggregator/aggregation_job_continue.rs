@@ -359,7 +359,8 @@ mod tests {
         datastore::{
             Datastore,
             models::{
-                AggregationJob, AggregationJobState, ReportAggregation, ReportAggregationState,
+                AggregationJobDatastoreId, AggregationJobState, ReportAggregationState,
+                UnwrittenAggregationJob, UnwrittenReportAggregation,
             },
             test_util::{EphemeralDatastore, ephemeral_datastore},
         },
@@ -410,6 +411,7 @@ mod tests {
         verify_init_generator: VerifyInitGenerator<VERIFY_KEY_LENGTH, V>,
         aggregation_job_id: AggregationJobId,
         aggregation_parameter: V::AggregationParam,
+        aggregation_job_datastore_id: AggregationJobDatastoreId,
         first_continue_request: AggregationJobContinueReq,
         first_continue_response: Option<AggregationJobResp>,
         router: Router,
@@ -448,7 +450,7 @@ mod tests {
 
         let (verify_init, transcript) = verify_init_generator.next(&13);
 
-        datastore
+        let aggregation_job_datastore_id = datastore
             .run_unnamed_tx(|tx| {
                 let helper_task = helper_task.clone();
                 let verify_init = verify_init.clone();
@@ -464,37 +466,43 @@ mod tests {
                     .await
                     .unwrap();
 
-                    tx.put_aggregation_job(&AggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
-                        *helper_task.id(),
-                        aggregation_job_id,
-                        aggregation_parameter,
-                        (),
-                        Interval::new(
-                            *verify_init.report_share().metadata().time(),
-                            janus_messages::Duration::ONE,
+                    let aggregation_job_datastore_id = tx
+                        .put_aggregation_job(
+                            &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                                *helper_task.id(),
+                                aggregation_job_id,
+                                aggregation_parameter,
+                                (),
+                                Interval::new(
+                                    *verify_init.report_share().metadata().time(),
+                                    janus_messages::Duration::ONE,
+                                )
+                                .unwrap(),
+                                AggregationJobState::Active,
+                                AggregationJobStep::from(0),
+                            ),
                         )
-                        .unwrap(),
-                        AggregationJobState::Active,
-                        AggregationJobStep::from(0),
-                    ))
+                        .await
+                        .unwrap();
+
+                    tx.put_report_aggregation::<0, dummy::Vdaf>(
+                        aggregation_job_datastore_id,
+                        &UnwrittenReportAggregation::new(
+                            *helper_task.id(),
+                            *verify_init.report_share().metadata().id(),
+                            *verify_init.report_share().metadata().time(),
+                            0,
+                            None,
+                            ReportAggregationState::HelperContinue {
+                                verify_state: *transcript.helper_verify_transitions[0]
+                                    .verify_state(),
+                            },
+                        ),
+                    )
                     .await
                     .unwrap();
 
-                    tx.put_report_aggregation::<0, dummy::Vdaf>(&ReportAggregation::new(
-                        *helper_task.id(),
-                        aggregation_job_id,
-                        *verify_init.report_share().metadata().id(),
-                        *verify_init.report_share().metadata().time(),
-                        0,
-                        None,
-                        ReportAggregationState::HelperContinue {
-                            verify_state: *transcript.helper_verify_transitions[0].verify_state(),
-                        },
-                    ))
-                    .await
-                    .unwrap();
-
-                    Ok(())
+                    Ok(aggregation_job_datastore_id)
                 })
             })
             .await
@@ -528,6 +536,7 @@ mod tests {
             verify_init_generator,
             aggregation_job_id,
             aggregation_parameter,
+            aggregation_job_datastore_id,
             first_continue_request,
             first_continue_response: None,
             router,
@@ -703,7 +712,7 @@ mod tests {
             .run_unnamed_tx(|tx| {
                 let task_id = *test_case.task.id();
                 let unrelated_verify_init = unrelated_verify_init.clone();
-                let aggregation_job_id = test_case.aggregation_job_id;
+                let aggregation_job_datastore_id = test_case.aggregation_job_datastore_id;
 
                 Box::pin(async move {
                     tx.put_scrubbed_report(
@@ -717,7 +726,7 @@ mod tests {
                     let aggregation_job = tx
                         .get_aggregation_job::<0, TimeInterval, dummy::Vdaf>(
                             &task_id,
-                            &aggregation_job_id,
+                            aggregation_job_datastore_id,
                         )
                         .await
                         .unwrap();
@@ -727,7 +736,7 @@ mod tests {
                             &dummy::Vdaf::new(2),
                             &Role::Helper,
                             &task_id,
-                            &aggregation_job_id,
+                            aggregation_job_datastore_id,
                         )
                         .await
                         .unwrap();
@@ -764,13 +773,13 @@ mod tests {
         let (after_aggregation_job, after_report_aggregations) = test_case
             .datastore
             .run_unnamed_tx(|tx| {
-                let (task_id, aggregation_job_id) =
-                    (*test_case.task.id(), test_case.aggregation_job_id);
+                let (task_id, aggregation_job_datastore_id) =
+                    (*test_case.task.id(), test_case.aggregation_job_datastore_id);
                 Box::pin(async move {
                     let aggregation_job = tx
                         .get_aggregation_job::<0, TimeInterval, dummy::Vdaf>(
                             &task_id,
-                            &aggregation_job_id,
+                            aggregation_job_datastore_id,
                         )
                         .await
                         .unwrap();
@@ -780,7 +789,7 @@ mod tests {
                             &dummy::Vdaf::new(2),
                             &Role::Helper,
                             &task_id,
-                            &aggregation_job_id,
+                            aggregation_job_datastore_id,
                         )
                         .await
                         .unwrap();
@@ -802,13 +811,13 @@ mod tests {
         test_case
             .datastore
             .run_unnamed_tx(|tx| {
-                let (task_id, aggregation_job_id) =
-                    (*test_case.task.id(), test_case.aggregation_job_id);
+                let (task_id, aggregation_job_datastore_id) =
+                    (*test_case.task.id(), test_case.aggregation_job_datastore_id);
                 Box::pin(async move {
                     let aggregation_job = tx
                         .get_aggregation_job::<0, TimeInterval, dummy::Vdaf>(
                             &task_id,
-                            &aggregation_job_id,
+                            aggregation_job_datastore_id,
                         )
                         .await
                         .unwrap()
@@ -892,13 +901,13 @@ mod tests {
         test_case
             .datastore
             .run_unnamed_tx(|tx| {
-                let (task_id, aggregation_job_id) =
-                    (*test_case.task.id(), test_case.aggregation_job_id);
+                let (task_id, aggregation_job_datastore_id) =
+                    (*test_case.task.id(), test_case.aggregation_job_datastore_id);
                 Box::pin(async move {
                     let aggregation_job = tx
                         .get_aggregation_job::<0, TimeInterval, dummy::Vdaf>(
                             &task_id,
-                            &aggregation_job_id,
+                            aggregation_job_datastore_id,
                         )
                         .await
                         .unwrap()

@@ -13,9 +13,9 @@ use janus_aggregator_core::{
     datastore::{
         Datastore,
         models::{
-            AggregateShareJob, AggregateShareJobState, AggregationJob, AggregationJobState,
-            BatchAggregation, BatchAggregationState, HpkeKeyState, ReportAggregation,
-            ReportAggregationState,
+            AggregateShareJob, AggregateShareJobState, AggregationJobState, BatchAggregation,
+            BatchAggregationState, HpkeKeyState, ReportAggregationState, UnwrittenAggregationJob,
+            UnwrittenReportAggregation,
         },
         test_util::{EphemeralDatastore, ephemeral_datastore},
     },
@@ -414,7 +414,7 @@ async fn taskprov_aggregate_init() {
     assert_eq!(aggregation_jobs.len(), 2);
     assert!(
         aggregation_jobs[0].task_id().eq(&test.task_id)
-            && aggregation_jobs[0].id().eq(&aggregation_job_id_1)
+            && aggregation_jobs[0].dap_id().eq(&aggregation_job_id_1)
             && aggregation_jobs[0]
                 .partial_batch_identifier()
                 .eq(&batch_id_1)
@@ -424,7 +424,7 @@ async fn taskprov_aggregate_init() {
     );
     assert!(
         aggregation_jobs[1].task_id().eq(&test.task_id)
-            && aggregation_jobs[1].id().eq(&aggregation_job_id_2)
+            && aggregation_jobs[1].dap_id().eq(&aggregation_job_id_2)
             && aggregation_jobs[1]
                 .partial_batch_identifier()
                 .eq(&batch_id_2)
@@ -591,7 +591,7 @@ async fn taskprov_aggregate_init_missing_extension() {
     assert_eq!(aggregation_jobs.len(), 1);
     assert!(
         aggregation_jobs[0].task_id().eq(&test.task_id)
-            && aggregation_jobs[0].id().eq(&aggregation_job_id)
+            && aggregation_jobs[0].dap_id().eq(&aggregation_job_id)
             && aggregation_jobs[0].partial_batch_identifier().eq(&batch_id)
             && aggregation_jobs[0]
                 .state()
@@ -688,11 +688,9 @@ async fn taskprov_aggregate_init_malformed_extension() {
     assert_eq!(aggregation_jobs.len(), 1);
     assert!(
         aggregation_jobs[0].task_id().eq(&test.task_id)
-            && aggregation_jobs[0].id().eq(&aggregation_job_id)
+            && aggregation_jobs[0].dap_id().eq(&aggregation_job_id)
             && aggregation_jobs[0].partial_batch_identifier().eq(&batch_id)
-            && aggregation_jobs[0]
-                .state()
-                .eq(&AggregationJobState::Finished)
+            && aggregation_jobs[0].state().is_finished()
     );
     assert_eq!(
         test.task
@@ -1098,28 +1096,33 @@ async fn taskprov_aggregate_continue() {
                 )
                 .await?;
 
-                tx.put_aggregation_job(&AggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
-                    *task.id(),
-                    aggregation_job_id,
-                    aggregation_param,
-                    batch_id,
-                    Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                    AggregationJobState::Active,
-                    AggregationJobStep::from(0),
-                ))
-                .await?;
+                let job_id = tx
+                    .put_aggregation_job(
+                        &UnwrittenAggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
+                            *task.id(),
+                            aggregation_job_id,
+                            aggregation_param,
+                            batch_id,
+                            Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
+                            AggregationJobState::Active,
+                            AggregationJobStep::from(0),
+                        ),
+                    )
+                    .await?;
 
-                tx.put_report_aggregation::<0, dummy::Vdaf>(&ReportAggregation::new(
-                    *task.id(),
-                    aggregation_job_id,
-                    *report_share.metadata().id(),
-                    *report_share.metadata().time(),
-                    0,
-                    None,
-                    ReportAggregationState::HelperContinue {
-                        verify_state: *transcript.helper_verify_transitions[0].verify_state(),
-                    },
-                ))
+                tx.put_report_aggregation(
+                    job_id,
+                    &UnwrittenReportAggregation::<0, dummy::Vdaf>::new(
+                        *task.id(),
+                        *report_share.metadata().id(),
+                        *report_share.metadata().time(),
+                        0,
+                        None,
+                        ReportAggregationState::HelperContinue {
+                            verify_state: *transcript.helper_verify_transitions[0].verify_state(),
+                        },
+                    ),
+                )
                 .await?;
 
                 tx.put_aggregate_share_job::<0, LeaderSelected, dummy::Vdaf>(

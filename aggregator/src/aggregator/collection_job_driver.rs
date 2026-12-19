@@ -1004,9 +1004,9 @@ mod tests {
         datastore::{
             Datastore,
             models::{
-                AcquiredCollectionJob, AggregationJob, AggregationJobState, BatchAggregation,
+                AcquiredCollectionJob, AggregationJobState, BatchAggregation,
                 BatchAggregationState, CollectionJob, CollectionJobState, LeaderStoredReport,
-                Lease, ReportAggregation, ReportAggregationState,
+                Lease, ReportAggregationState, UnwrittenAggregationJob, UnwrittenReportAggregation,
             },
             test_util::ephemeral_datastore,
         },
@@ -1098,17 +1098,20 @@ mod tests {
 
                     let aggregation_job_id = random();
                     let report_timestamp = clock.now().to_time(task.time_precision());
-                    tx.put_aggregation_job(&AggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
-                        *task.id(),
-                        aggregation_job_id,
-                        aggregation_param,
-                        (),
-                        Interval::minimal(report_timestamp).unwrap(),
-                        AggregationJobState::Finished,
-                        AggregationJobStep::from(1),
-                    ))
-                    .await
-                    .unwrap();
+                    let aggregation_job_datastore_id = tx
+                        .put_aggregation_job(
+                            &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                                *task.id(),
+                                aggregation_job_id,
+                                aggregation_param,
+                                (),
+                                Interval::minimal(report_timestamp).unwrap(),
+                                AggregationJobState::Finished,
+                                AggregationJobStep::from(1),
+                            ),
+                        )
+                        .await
+                        .unwrap();
 
                     let report = LeaderStoredReport::new_dummy(*task.id(), report_timestamp);
 
@@ -1117,15 +1120,17 @@ mod tests {
                         .await
                         .unwrap();
 
-                    tx.put_report_aggregation(&ReportAggregation::<0, dummy::Vdaf>::new(
-                        *task.id(),
-                        aggregation_job_id,
-                        *report.metadata().id(),
-                        *report.metadata().time(),
-                        0,
-                        None,
-                        ReportAggregationState::Finished,
-                    ))
+                    tx.put_report_aggregation(
+                        aggregation_job_datastore_id,
+                        &UnwrittenReportAggregation::<0, dummy::Vdaf>::new(
+                            *task.id(),
+                            *report.metadata().id(),
+                            *report.metadata().time(),
+                            0,
+                            None,
+                            ReportAggregationState::Finished,
+                        ),
+                    )
                     .await
                     .unwrap();
 
@@ -1252,30 +1257,34 @@ mod tests {
                     .await
                     .unwrap();
 
-                    let aggregation_job_id = random();
-                    tx.put_aggregation_job(&AggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
-                        *task.id(),
-                        aggregation_job_id,
-                        aggregation_param,
-                        (),
-                        Interval::minimal(report_timestamp).unwrap(),
-                        AggregationJobState::Finished,
-                        AggregationJobStep::from(1),
-                    ))
-                    .await
-                    .unwrap();
+                    let aggregation_job_datastore_id = tx
+                        .put_aggregation_job(
+                            &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+                                *task.id(),
+                                random(),
+                                aggregation_param,
+                                (),
+                                Interval::minimal(report_timestamp).unwrap(),
+                                AggregationJobState::Finished,
+                                AggregationJobStep::from(1),
+                            ),
+                        )
+                        .await
+                        .unwrap();
 
                     tx.put_client_report(&report).await.unwrap();
 
-                    tx.put_report_aggregation(&ReportAggregation::<0, dummy::Vdaf>::new(
-                        *task.id(),
-                        aggregation_job_id,
-                        *report.metadata().id(),
-                        *report.metadata().time(),
-                        0,
-                        None,
-                        ReportAggregationState::Finished,
-                    ))
+                    tx.put_report_aggregation(
+                        aggregation_job_datastore_id,
+                        &UnwrittenReportAggregation::<0, dummy::Vdaf>::new(
+                            *task.id(),
+                            *report.metadata().id(),
+                            *report.metadata().time(),
+                            0,
+                            None,
+                            ReportAggregationState::Finished,
+                        ),
+                    )
                     .await
                     .unwrap();
 
