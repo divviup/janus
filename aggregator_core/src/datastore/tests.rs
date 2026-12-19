@@ -1224,16 +1224,14 @@ async fn get_unaggregated_client_report_ids_with_agg_param_for_task(
             ))
             .await?;
 
-            let aggregation_job_id = random();
             let aggregation_job_id = tx
                 .put_aggregation_job(
                     &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                         *task.id(),
-                        aggregation_job_id,
                         dummy::AggregationParam(0),
                         (),
                         Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::Active,
+                        AggregationJobState::LeaderInit,
                         AggregationJobStep::from(0),
                     ),
                 )
@@ -1551,12 +1549,11 @@ async fn count_client_reports_for_batch_id(ephemeral_datastore: EphemeralDatasto
                 let expired_aggregation_job =
                     UnwrittenAggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
                         *task.id(),
-                        random(),
                         dummy::AggregationParam(22),
                         batch_id,
                         Interval::minimal(START_TIME.sub_duration(&Duration::ONE).unwrap())
                             .unwrap(),
-                        AggregationJobState::Active,
+                        AggregationJobState::LeaderInit,
                         AggregationJobStep::from(0),
                     );
                 let id = tx
@@ -1572,11 +1569,10 @@ async fn count_client_reports_for_batch_id(ephemeral_datastore: EphemeralDatasto
                 let aggregation_job_0 =
                     UnwrittenAggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
                         *task.id(),
-                        random(),
                         dummy::AggregationParam(22),
                         batch_id,
                         Interval::minimal(START_TIME).unwrap(),
-                        AggregationJobState::Active,
+                        AggregationJobState::LeaderInit,
                         AggregationJobStep::from(0),
                     );
                 let id = tx.put_aggregation_job(&aggregation_job_0).await.unwrap();
@@ -1594,11 +1590,10 @@ async fn count_client_reports_for_batch_id(ephemeral_datastore: EphemeralDatasto
                 let aggregation_job_1 =
                     UnwrittenAggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
                         *task.id(),
-                        random(),
                         dummy::AggregationParam(23),
                         batch_id,
                         Interval::minimal(Time::from_time_precision_units(1)).unwrap(),
-                        AggregationJobState::Active,
+                        AggregationJobState::LeaderInit,
                         AggregationJobStep::from(0),
                     );
                 let id = tx.put_aggregation_job(&aggregation_job_1).await.unwrap();
@@ -1816,22 +1811,23 @@ async fn roundtrip_aggregation_job(ephemeral_datastore: EphemeralDatastore) {
     let batch_id = random();
     let leader_aggregation_job = UnwrittenAggregationJob::new(
         *task.id(),
-        random(),
         dummy::AggregationParam(23),
         batch_id,
         Interval::minimal(START_TIME).unwrap(),
-        AggregationJobState::Active,
+        AggregationJobState::LeaderInit,
         AggregationJobStep::from(0),
     );
     let helper_unwritten_aggregation_job = UnwrittenAggregationJob::new(
         *task.id(),
-        random(),
         dummy::AggregationParam(23),
         random(),
         Interval::minimal(START_TIME).unwrap(),
-        AggregationJobState::Active,
+        AggregationJobState::Active {
+            helper_aggregation_job_id: random(),
+        },
         AggregationJobStep::from(0),
-    );
+    )
+    .with_last_request_hash([2; 32]);
 
     let (leader_id, helper_id) = ds
         .run_tx("test-put-aggregation-jobs", |tx| {
@@ -1884,15 +1880,14 @@ async fn roundtrip_aggregation_job(ephemeral_datastore: EphemeralDatastore) {
                         )
                         .await
                         .unwrap();
-                    let leader_by_dap_id = tx
-                        .get_aggregation_job_by_dap_id(
-                            leader_aggregation_job.task_id(),
-                            leader_aggregation_job.dap_id(),
-                        )
-                        .await
-                        .unwrap();
+                    if let Some(id) = leader_aggregation_job.dap_id() {
+                        let leader_by_dap_id = tx
+                            .get_aggregation_job_by_dap_id(leader_aggregation_job.task_id(), *id)
+                            .await
+                            .unwrap();
 
-                    assert_eq!(leader_by_dap_id, leader_by_datastore_id);
+                        assert_eq!(leader_by_dap_id, leader_by_datastore_id);
+                    }
 
                     let helper_by_datastore_id = tx
                         .get_aggregation_job(
@@ -1904,7 +1899,7 @@ async fn roundtrip_aggregation_job(ephemeral_datastore: EphemeralDatastore) {
                     let helper_by_dap_id = tx
                         .get_aggregation_job_by_dap_id(
                             helper_aggregation_job.task_id(),
-                            helper_aggregation_job.dap_id(),
+                            *helper_aggregation_job.dap_id().unwrap(),
                         )
                         .await
                         .unwrap();
@@ -1924,7 +1919,9 @@ async fn roundtrip_aggregation_job(ephemeral_datastore: EphemeralDatastore) {
 
     let new_leader_aggregation_job = leader_aggregation_job
         .clone()
-        .with_state(AggregationJobState::Finished)
+        .with_state(AggregationJobState::Finished {
+            helper_aggregation_job_id: Some(random()),
+        })
         .with_last_request_hash([1; 32]);
     let new_helper_aggregation_job = helper_aggregation_job
         .clone()
@@ -1972,7 +1969,6 @@ async fn roundtrip_aggregation_job(ephemeral_datastore: EphemeralDatastore) {
     let duplicate_aggregation_job_id =
         UnwrittenAggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
             *task.id(),
-            leader_aggregation_job.dap_id(),
             dummy::AggregationParam(24),
             batch_id,
             Interval::minimal(Time::from_seconds_since_epoch(2300, task.time_precision())).unwrap(),
@@ -2091,10 +2087,15 @@ async fn aggregation_job_acquire_release(ephemeral_datastore: EphemeralDatastore
                 let mut helper_aggregation_job_datastore_ids = Vec::new();
 
                 for idx in 0..AGGREGATION_JOB_COUNT {
-                    let task_id = if idx % 2 == 0 {
-                        leader_task.id()
+                    let (task_id, state) = if idx % 2 == 0 {
+                        (leader_task.id(), AggregationJobState::LeaderInit)
                     } else {
-                        helper_task.id()
+                        (
+                            helper_task.id(),
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id: random(),
+                            },
+                        )
                     };
                     let job_id = tx
                         .put_aggregation_job(&UnwrittenAggregationJob::<
@@ -2103,7 +2104,6 @@ async fn aggregation_job_acquire_release(ephemeral_datastore: EphemeralDatastore
                             Prio3Count,
                         >::new(
                             *task_id,
-                            random(),
                             (),
                             (),
                             Interval::minimal(
@@ -2114,7 +2114,7 @@ async fn aggregation_job_acquire_release(ephemeral_datastore: EphemeralDatastore
                                     .unwrap(),
                             )
                             .unwrap(),
-                            AggregationJobState::Active,
+                            state,
                             AggregationJobStep::from(0),
                         ))
                         .await
@@ -2134,11 +2134,12 @@ async fn aggregation_job_acquire_release(ephemeral_datastore: EphemeralDatastore
                         Prio3Count,
                     >::new(
                         *leader_task.id(),
-                        random(),
                         (),
                         (),
                         Interval::minimal(START_TIME).unwrap(),
-                        AggregationJobState::Finished,
+                        AggregationJobState::Finished {
+                            helper_aggregation_job_id: Some(random()),
+                        },
                         AggregationJobStep::from(1),
                     ))
                     .await
@@ -2154,14 +2155,13 @@ async fn aggregation_job_acquire_release(ephemeral_datastore: EphemeralDatastore
                         Prio3Count,
                     >::new(
                         *leader_task.id(),
-                        random(),
                         (),
                         (),
                         Interval::minimal(Time::from_time_precision_units(
                             START_TIME_UNITS - REPORT_EXPIRY_AGE_UNITS + 1,
                         ))
                         .unwrap(),
-                        AggregationJobState::Active,
+                        AggregationJobState::LeaderInit,
                         AggregationJobStep::from(0),
                     ))
                     .await
@@ -2175,11 +2175,12 @@ async fn aggregation_job_acquire_release(ephemeral_datastore: EphemeralDatastore
                     Prio3Count,
                 >::new(
                     *helper_task.id(),
-                    random(),
                     (),
                     (),
                     Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                    AggregationJobState::AwaitingRequest,
+                    AggregationJobState::AwaitingRequest {
+                        helper_aggregation_job_id: random(),
+                    },
                     AggregationJobStep::from(0),
                 ))
                 .await
@@ -2650,13 +2651,12 @@ async fn aggregation_job_not_found(ephemeral_datastore: EphemeralDatastore) {
             Box::pin(async move {
                 tx.update_aggregation_job::<VERIFY_KEY_LENGTH_PRIO3, TimeInterval, Prio3Count>(
                     &AggregationJob::new(
-                        random(),
                         AggregationJobDatastoreId::from(i64::MAX),
                         random(),
                         (),
                         (),
                         Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::Active,
+                        AggregationJobState::LeaderInit,
                         AggregationJobStep::from(0),
                     ),
                 )
@@ -2688,29 +2688,26 @@ async fn get_aggregation_jobs_for_task(ephemeral_datastore: EphemeralDatastore) 
     .unwrap();
     let first_aggregation_job = UnwrittenAggregationJob::new(
         *task.id(),
-        random(),
         dummy::AggregationParam(23),
-        random(),
+        random::<BatchId>(),
         Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-        AggregationJobState::Active,
+        AggregationJobState::LeaderInit,
         AggregationJobStep::from(0),
     );
     let second_aggregation_job = UnwrittenAggregationJob::new(
         *task.id(),
-        random(),
         dummy::AggregationParam(42),
         random(),
         Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-        AggregationJobState::Active,
+        AggregationJobState::LeaderInit,
         AggregationJobStep::from(0),
     );
     let aggregation_job_with_request_hash = UnwrittenAggregationJob::new(
         *task.id(),
-        random(),
         dummy::AggregationParam(42),
         random(),
         Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-        AggregationJobState::Active,
+        AggregationJobState::LeaderInit,
         AggregationJobStep::from(0),
     )
     .with_last_request_hash([3; 32]);
@@ -2749,11 +2746,10 @@ async fn get_aggregation_jobs_for_task(ephemeral_datastore: EphemeralDatastore) 
                 tx.put_aggregation_job(
                     &UnwrittenAggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
                         *unrelated_task.id(),
-                        random(),
                         dummy::AggregationParam(82),
                         random::<BatchId>(),
                         Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::Active,
+                        AggregationJobState::LeaderInit,
                         AggregationJobStep::from(0),
                     ),
                 )
@@ -2922,7 +2918,6 @@ async fn roundtrip_report_aggregation(ephemeral_datastore: EphemeralDatastore) {
         .view_for_role(role)
         .unwrap();
 
-        let aggregation_job_id = random();
         let report_id = random();
 
         let report_aggregation = UnwrittenReportAggregation::new(
@@ -2952,11 +2947,16 @@ async fn roundtrip_report_aggregation(ephemeral_datastore: EphemeralDatastore) {
                         .put_aggregation_job(
                             &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                                 *task.id(),
-                                aggregation_job_id,
                                 aggregation_param,
                                 (),
                                 Interval::minimal(START_TIME).unwrap(),
-                                AggregationJobState::Active,
+                                if role == Role::Leader {
+                                    AggregationJobState::LeaderInit
+                                } else {
+                                    AggregationJobState::Active {
+                                        helper_aggregation_job_id: random(),
+                                    }
+                                },
                                 AggregationJobStep::from(0),
                             ),
                         )
@@ -3231,11 +3231,10 @@ async fn get_report_aggregations_for_aggregation_job(ephemeral_datastore: Epheme
                     .put_aggregation_job(
                         &UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
                             *task.id(),
-                            random(),
                             aggregation_param,
                             (),
                             Interval::minimal(START_TIME).unwrap(),
-                            AggregationJobState::Active,
+                            AggregationJobState::LeaderInit,
                             AggregationJobStep::from(0),
                         ),
                     )
@@ -3286,6 +3285,7 @@ async fn get_report_aggregations_for_aggregation_job(ephemeral_datastore: Epheme
                         report_aggregation.into_report_aggregation(aggregation_job_datastore_id),
                     );
                 }
+
                 Ok((aggregation_job_datastore_id, want_report_aggregations))
             })
         })
@@ -3395,11 +3395,10 @@ async fn create_report_aggregation_from_client_reports_table(
 
     let aggregation_job = UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
         *task.id(),
-        random(),
         aggregation_param,
         (),
         Interval::minimal(START_TIME).unwrap(),
-        AggregationJobState::Active,
+        AggregationJobState::LeaderInit,
         AggregationJobStep::from(0),
     );
     let leader_stored_report = LeaderStoredReport::<0, dummy::Vdaf>::new(
@@ -4719,31 +4718,34 @@ async fn get_collection_job_maybe_leases(ephemeral_datastore: EphemeralDatastore
         // First collection job
         UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
             task_id,
-            random(),
             dummy::AggregationParam(0),
             (),
             Interval::minimal(now).unwrap(),
-            AggregationJobState::Finished,
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(random()),
+            },
             AggregationJobStep::from(1),
         ),
         // Second collection job
         UnwrittenAggregationJob::new(
             task_id,
-            random(),
             dummy::AggregationParam(0),
             (),
             Interval::minimal(three_hundred_seconds_later).unwrap(),
-            AggregationJobState::Finished,
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(random()),
+            },
             AggregationJobStep::from(1),
         ),
         // Other task collection job
         UnwrittenAggregationJob::new(
             other_task_id,
-            random(),
             dummy::AggregationParam(0),
             (),
             Interval::minimal(now).unwrap(),
-            AggregationJobState::Finished,
+            AggregationJobState::Finished {
+                helper_aggregation_job_id: Some(random()),
+            },
             AggregationJobStep::from(1),
         ),
     ]);
@@ -5108,7 +5110,6 @@ async fn time_interval_collection_job_acquire_release_happy_path(
     .unwrap();
     let aggregation_job = UnwrittenAggregationJob::new(
         task_id,
-        random(),
         dummy::AggregationParam(0),
         (),
         Interval::new(
@@ -5116,7 +5117,9 @@ async fn time_interval_collection_job_acquire_release_happy_path(
             Duration::from_hours(8, &TIME_PRECISION),
         )
         .unwrap(),
-        AggregationJobState::Finished,
+        AggregationJobState::Finished {
+            helper_aggregation_job_id: Some(random()),
+        },
         AggregationJobStep::from(1),
     );
     let report_aggregations = Vec::from([UnwrittenReportAggregation::<0, dummy::Vdaf>::new(
@@ -5291,13 +5294,14 @@ async fn leader_selected_collection_job_acquire_release_happy_path(
         Time::from_time_precision_units(0),
     )]);
     let batch_id = random();
-    let aggregation_job = UnwrittenAggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
+    let aggregation_job = UnwrittenAggregationJob::new(
         task_id,
-        random(),
         dummy::AggregationParam(0),
         batch_id,
         Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-        AggregationJobState::Finished,
+        AggregationJobState::Finished {
+            helper_aggregation_job_id: Some(random()),
+        },
         AggregationJobStep::from(1),
     );
     let report_aggregations = Vec::from([UnwrittenReportAggregation::<0, dummy::Vdaf>::new(
@@ -5462,13 +5466,14 @@ async fn collection_job_acquire_release_job_finished(ephemeral_datastore: Epheme
         Time::from_time_precision_units(0),
     )]);
     let batch_interval = Interval::minimal(Time::from_time_precision_units(0)).unwrap();
-    let aggregation_job = UnwrittenAggregationJob::<0, TimeInterval, dummy::Vdaf>::new(
+    let aggregation_job = UnwrittenAggregationJob::new(
         task_id,
-        random(),
         dummy::AggregationParam(0),
         (),
         Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-        AggregationJobState::Finished,
+        AggregationJobState::Finished {
+            helper_aggregation_job_id: Some(random()),
+        },
         AggregationJobStep::from(1),
     );
 
@@ -5518,7 +5523,6 @@ async fn collection_job_acquire_job_max(ephemeral_datastore: EphemeralDatastore)
         task_id,
         Time::from_time_precision_units(0),
     )]);
-    let aggregation_job_ids: [_; 2] = random();
     let batch_interval = Interval::new(
         Time::from_time_precision_units(0),
         Duration::from_hours(8, &TIME_PRECISION),
@@ -5528,7 +5532,6 @@ async fn collection_job_acquire_job_max(ephemeral_datastore: EphemeralDatastore)
         (
             UnwrittenAggregationJob::new(
                 task_id,
-                aggregation_job_ids[0],
                 dummy::AggregationParam(0),
                 (),
                 Interval::new(
@@ -5536,7 +5539,9 @@ async fn collection_job_acquire_job_max(ephemeral_datastore: EphemeralDatastore)
                     Duration::from_hours(8, &TIME_PRECISION),
                 )
                 .unwrap(),
-                AggregationJobState::Finished,
+                AggregationJobState::Finished {
+                    helper_aggregation_job_id: Some(random()),
+                },
                 AggregationJobStep::from(1),
             ),
             Vec::from([UnwrittenReportAggregation::<0, dummy::Vdaf>::new(
@@ -5551,7 +5556,6 @@ async fn collection_job_acquire_job_max(ephemeral_datastore: EphemeralDatastore)
         (
             UnwrittenAggregationJob::new(
                 task_id,
-                aggregation_job_ids[1],
                 dummy::AggregationParam(1),
                 (),
                 Interval::new(
@@ -5559,7 +5563,9 @@ async fn collection_job_acquire_job_max(ephemeral_datastore: EphemeralDatastore)
                     Duration::from_hours(8, &TIME_PRECISION),
                 )
                 .unwrap(),
-                AggregationJobState::Finished,
+                AggregationJobState::Finished {
+                    helper_aggregation_job_id: Some(random()),
+                },
                 AggregationJobStep::from(1),
             ),
             Vec::from([UnwrittenReportAggregation::<0, dummy::Vdaf>::new(
@@ -5676,7 +5682,6 @@ async fn collection_job_acquire_state_filtering(ephemeral_datastore: EphemeralDa
         task_id,
         Time::from_time_precision_units(0),
     )]);
-    let aggregation_job_ids: [_; 3] = random();
     let batch_interval = Interval::new(
         Time::from_time_precision_units(0),
         Duration::from_seconds(28800, &TIME_PRECISION),
@@ -5686,7 +5691,6 @@ async fn collection_job_acquire_state_filtering(ephemeral_datastore: EphemeralDa
         (
             UnwrittenAggregationJob::new(
                 task_id,
-                aggregation_job_ids[0],
                 dummy::AggregationParam(0),
                 (),
                 Interval::new(
@@ -5694,7 +5698,9 @@ async fn collection_job_acquire_state_filtering(ephemeral_datastore: EphemeralDa
                     Duration::from_seconds(28800, &TIME_PRECISION),
                 )
                 .unwrap(),
-                AggregationJobState::Finished,
+                AggregationJobState::Finished {
+                    helper_aggregation_job_id: Some(random()),
+                },
                 AggregationJobStep::from(1),
             ),
             Vec::from([UnwrittenReportAggregation::<0, dummy::Vdaf>::new(
@@ -5709,7 +5715,6 @@ async fn collection_job_acquire_state_filtering(ephemeral_datastore: EphemeralDa
         (
             UnwrittenAggregationJob::new(
                 task_id,
-                aggregation_job_ids[1],
                 dummy::AggregationParam(1),
                 (),
                 Interval::new(
@@ -5717,7 +5722,9 @@ async fn collection_job_acquire_state_filtering(ephemeral_datastore: EphemeralDa
                     Duration::from_seconds(28800, &TIME_PRECISION),
                 )
                 .unwrap(),
-                AggregationJobState::Finished,
+                AggregationJobState::Finished {
+                    helper_aggregation_job_id: Some(random()),
+                },
                 AggregationJobStep::from(1),
             ),
             Vec::from([UnwrittenReportAggregation::<0, dummy::Vdaf>::new(
@@ -5732,7 +5739,6 @@ async fn collection_job_acquire_state_filtering(ephemeral_datastore: EphemeralDa
         (
             UnwrittenAggregationJob::new(
                 task_id,
-                aggregation_job_ids[2],
                 dummy::AggregationParam(2),
                 (),
                 Interval::new(
@@ -5740,7 +5746,9 @@ async fn collection_job_acquire_state_filtering(ephemeral_datastore: EphemeralDa
                     Duration::from_seconds(28800, &TIME_PRECISION),
                 )
                 .unwrap(),
-                AggregationJobState::Finished,
+                AggregationJobState::Finished {
+                    helper_aggregation_job_id: Some(random()),
+                },
                 AggregationJobStep::from(1),
             ),
             Vec::from([UnwrittenReportAggregation::<0, dummy::Vdaf>::new(
@@ -7041,11 +7049,12 @@ async fn roundtrip_outstanding_batch(ephemeral_datastore: EphemeralDatastore) {
                 let aggregation_job_0 =
                     UnwrittenAggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
                         *task_1.id(),
-                        random(),
                         dummy::AggregationParam(0),
                         batch_id_1,
                         Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::Finished,
+                        AggregationJobState::Finished {
+                            helper_aggregation_job_id: Some(random()),
+                        },
                         AggregationJobStep::from(1),
                     );
                 let job_id_0 = tx.put_aggregation_job(&aggregation_job_0).await.unwrap();
@@ -7096,11 +7105,12 @@ async fn roundtrip_outstanding_batch(ephemeral_datastore: EphemeralDatastore) {
                 let aggregation_job_1 =
                     UnwrittenAggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
                         *task_1.id(),
-                        random(),
                         dummy::AggregationParam(0),
                         batch_id_1,
                         Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::Finished,
+                        AggregationJobState::Finished {
+                            helper_aggregation_job_id: Some(random()),
+                        },
                         AggregationJobStep::from(1),
                     );
                 let job_id_1 = tx.put_aggregation_job(&aggregation_job_1).await.unwrap();
@@ -7143,11 +7153,12 @@ async fn roundtrip_outstanding_batch(ephemeral_datastore: EphemeralDatastore) {
                 let aggregation_job_2 =
                     UnwrittenAggregationJob::<0, LeaderSelected, dummy::Vdaf>::new(
                         *task_2.id(),
-                        random(),
                         dummy::AggregationParam(0),
                         batch_id_2,
                         Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
-                        AggregationJobState::Finished,
+                        AggregationJobState::Finished {
+                            helper_aggregation_job_id: Some(random()),
+                        },
                         AggregationJobStep::from(1),
                     );
                 let job_id_2 = tx.put_aggregation_job(&aggregation_job_2).await.unwrap();
@@ -7532,11 +7543,10 @@ async fn delete_expired_aggregation_artifacts(ephemeral_datastore: EphemeralData
 
         let aggregation_job = UnwrittenAggregationJob::<0, B, dummy::Vdaf>::new(
             *task_id,
-            random(),
             *aggregation_param,
             B::partial_batch_identifier(&batch_identifier).clone(),
             client_timestamp_interval,
-            AggregationJobState::Active,
+            AggregationJobState::LeaderInit,
             AggregationJobStep::from(0),
         );
         let job_id = tx.put_aggregation_job(&aggregation_job).await.unwrap();

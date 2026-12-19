@@ -283,7 +283,9 @@ impl HeaderMapExt for HeaderMap {
 }
 
 /// Gets the [`AggregationJobStep`] from a raw query string.
-fn aggregation_job_step_from_query(query: &str) -> Result<AggregationJobStep, HeaderMapExtError> {
+pub fn aggregation_job_step_from_query(
+    query: &str,
+) -> Result<AggregationJobStep, HeaderMapExtError> {
     let mut query_params = querify(query).into_iter().filter(|(key, _)| *key == "step");
     let (_, val) = query_params
         .next()

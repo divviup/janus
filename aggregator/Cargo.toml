@@ -65,7 +65,6 @@ postgres-protocol = { workspace = true }
 postgres-types = { workspace = true, features = ["derive", "array-impls"] }
 prio.workspace = true
 prometheus = { workspace = true, optional = true }
-querystring = { workspace = true }
 rand = { workspace = true }
 rayon.workspace = true
 regex = { workspace = true }
