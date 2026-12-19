@@ -2,7 +2,6 @@ use std::{
     future::{Future, ready},
     iter::Iterator,
     net::SocketAddr,
-    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -333,11 +332,6 @@ pub struct Config {
     #[serde(default)]
     pub taskprov_config: TaskprovConfig,
 
-    /// Whether forbidden mutations of resources (e.g., re-using the same aggregation job ID but
-    /// with different reports in it) should be logged when detected.
-    #[serde(default)]
-    pub log_forbidden_mutations: Option<PathBuf>,
-
     #[serde(default)]
     pub garbage_collection: Option<GarbageCollectorConfig>,
 
@@ -486,7 +480,6 @@ impl Config {
             task_cache_capacity: self
                 .task_cache_capacity
                 .unwrap_or(TASK_AGGREGATOR_CACHE_DEFAULT_CAPACITY),
-            log_forbidden_mutations: self.log_forbidden_mutations.clone(),
         })
     }
 }
@@ -522,7 +515,6 @@ mod tests {
     use std::{
         collections::HashSet,
         net::{IpAddr, Ipv4Addr, SocketAddr},
-        path::PathBuf,
         time::Duration as StdDuration,
     };
 
@@ -631,7 +623,6 @@ mod tests {
             ]),
             task_cache_ttl_s: None,
             task_cache_capacity: None,
-            log_forbidden_mutations: Some(PathBuf::from("/tmp/events")),
             helper_aggregation_request_queue: None,
         })
     }
