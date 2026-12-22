@@ -30,8 +30,8 @@ use crate::{
     datastore::{
         Crypter, Error,
         models::{
-            AggregateShareJob, AggregationJob, AggregationJobDatastoreId, AggregatorRole,
-            AuthenticationTokenType, BatchAggregation, BatchAggregationState,
+            AggregateShareJob, AggregationJob, AggregationJobDatastoreId, AggregationJobState,
+            AggregatorRole, AuthenticationTokenType, BatchAggregation, BatchAggregationState,
             BatchAggregationStateCode, CollectionJob, CollectionJobState, CollectionJobStateCode,
             HpkeKeypair, LeaderStoredReport, ReportAggregation, ReportAggregationState,
             ReportAggregationStateCode, SqlInterval,
@@ -428,13 +428,15 @@ impl RowExt for Row {
             .into();
 
         let mut job = AggregationJob::new(
-            *task_id,
             self.get("id"),
-            self.get_bytea_and_convert("aggregation_job_id")?,
+            *task_id,
             A::AggregationParam::get_decoded(self.get("aggregation_param"))?,
             B::PartialBatchIdentifier::get_decoded(self.get::<_, &[u8]>("batch_id"))?,
             client_timestamp_interval,
-            self.get("state"),
+            AggregationJobState::new(
+                self.get("state"),
+                self.get_nullable_bytea_and_convert("aggregation_job_id")?,
+            )?,
             self.get_postgres_integer_and_convert::<i32, _, _>("step")?,
         );
 

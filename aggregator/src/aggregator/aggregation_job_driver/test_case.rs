@@ -231,7 +231,7 @@ impl AggregationJobDriverTestCase {
                 self.aggregation_job_dap_id,
                 AggregationJobStep::from(0),
             )
-            .with_status(201)
+            .with_status(200)
             .with_header(CONTENT_TYPE.as_str(), AggregationJobResp::MEDIA_TYPE)
             .with_body(response.get_encoded().unwrap())
     }
@@ -239,11 +239,8 @@ impl AggregationJobDriverTestCase {
     pub fn mocked_aggregation_job_creation_base(&mut self) -> Mock {
         self.mock_server
             .mock(
-                "PUT",
-                self.task
-                    .aggregation_job_uri(self.aggregation_job_dap_id, None)
-                    .unwrap()
-                    .path(),
+                "POST",
+                self.task.aggregation_job_creation_uri().unwrap().path(),
             )
             .match_authentication_token(self.task.aggregator_auth_token().unwrap())
             .match_header(
@@ -257,7 +254,7 @@ impl AggregationJobDriverTestCase {
         response: &AggregationJobResp,
     ) -> Mock {
         self.mocked_aggregation_job_continuation_base()
-            .with_status(202)
+            .with_status(200)
             .with_header(CONTENT_TYPE.as_str(), AggregationJobResp::MEDIA_TYPE)
             .with_body(response.get_encoded().unwrap())
             .create_async()
@@ -521,13 +518,17 @@ impl AggregationJobDriverTestCaseBuilder {
                         .unwrap();
 
                     let aggregation_job_state = match aggregation_job_test_state {
-                        AggregationJobDriverTestInitialState::Init
-                        | AggregationJobDriverTestInitialState::PollInit
+                        AggregationJobDriverTestInitialState::Init => {
+                            AggregationJobState::LeaderInit
+                        }
+                        AggregationJobDriverTestInitialState::PollInit
                         | AggregationJobDriverTestInitialState::Continue
                         | AggregationJobDriverTestInitialState::PollContinue
                         | AggregationJobDriverTestInitialState::HelperInitProcessing
                         | AggregationJobDriverTestInitialState::HelperContinueProcessing => {
-                            AggregationJobState::Active
+                            AggregationJobState::Active {
+                                helper_aggregation_job_id: aggregation_job_dap_id,
+                            }
                         }
                     };
 
@@ -573,7 +574,6 @@ impl AggregationJobDriverTestCaseBuilder {
                                 dummy::Vdaf,
                             >::new(
                                 *task.id(),
-                                aggregation_job_dap_id,
                                 aggregation_parameter,
                                 (),
                                 Interval::minimal(Time::from_time_precision_units(0)).unwrap(),
@@ -611,7 +611,6 @@ impl AggregationJobDriverTestCaseBuilder {
                                 dummy::Vdaf,
                             >::new(
                                 *task.id(),
-                                aggregation_job_dap_id,
                                 aggregation_parameter,
                                 leader_selected_batch_id,
                                 Interval::minimal(Time::from_time_precision_units(0)).unwrap(),

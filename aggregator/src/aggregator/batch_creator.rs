@@ -326,11 +326,9 @@ where
         report_ids_to_scrub: &mut HashSet<ReportId>,
         aggregation_job_size_histogram: &Histogram<u64>,
     ) -> Result<(), Error> {
-        let aggregation_job_id = random();
         debug!(
             task_id = %task_id,
             %batch_id,
-            %aggregation_job_id,
             report_count = aggregation_job_size,
             "Creating aggregation job"
         );
@@ -363,11 +361,10 @@ where
             });
         let aggregation_job = UnwrittenAggregationJob::new(
             task_id,
-            aggregation_job_id,
             (),
             batch_id,
             client_timestamp_interval,
-            AggregationJobState::Active,
+            AggregationJobState::LeaderInit,
             AggregationJobStep::from(0),
         );
         aggregation_job_size_histogram.record(
