@@ -11,7 +11,7 @@ use crate::aggregator::{
 async fn ready() {
     let test_case = AggregationJobInitTestCase::builder()
         .with_aggregation_job_state(AggregationJobTestInitialState::AwaitingRequest)
-        .build_task(|task_builder| {
+        .with_task(|task_builder| {
             task_builder.with_helper_aggregation_mode(AggregationMode::Asynchronous)
         })
         .build()
@@ -46,7 +46,7 @@ async fn ready() {
 async fn unready() {
     let test_case = AggregationJobInitTestCase::builder()
         .with_aggregation_job_state(AggregationJobTestInitialState::Active)
-        .build_task(|task_builder| {
+        .with_task(|task_builder| {
             task_builder.with_helper_aggregation_mode(AggregationMode::Asynchronous)
         })
         .build()
@@ -65,7 +65,7 @@ async fn wrong_step() {
     // Job is on step 0, so getting ?step=1 should fail
     let test_case = AggregationJobInitTestCase::builder()
         .with_aggregation_job_state(AggregationJobTestInitialState::AwaitingRequest)
-        .build_task(|task_builder| {
+        .with_task(|task_builder| {
             task_builder.with_helper_aggregation_mode(AggregationMode::Asynchronous)
         })
         .build()
@@ -83,7 +83,7 @@ async fn missing_step() {
     // Omitting step is a bad request
     let test_case = AggregationJobInitTestCase::builder()
         .with_aggregation_job_state(AggregationJobTestInitialState::AwaitingRequest)
-        .build_task(|task_builder| {
+        .with_task(|task_builder| {
             task_builder.with_helper_aggregation_mode(AggregationMode::Asynchronous)
         })
         .build()
@@ -99,7 +99,7 @@ async fn sync() {
     // Getting aggregation jobs is not supported in synchronous mode
     let test_case = AggregationJobInitTestCase::builder()
         .with_aggregation_job_state(AggregationJobTestInitialState::AwaitingRequest)
-        .build_task(|task_builder| {
+        .with_task(|task_builder| {
             task_builder.with_helper_aggregation_mode(AggregationMode::Synchronous)
         })
         .build()
@@ -118,7 +118,7 @@ async fn leader() {
     let test_case = AggregationJobInitTestCase::builder()
         .with_aggregation_job_state(AggregationJobTestInitialState::AwaitingRequest)
         .with_role(Role::Leader)
-        .build_task(|task_builder| {
+        .with_task(|task_builder| {
             task_builder.with_helper_aggregation_mode(AggregationMode::Asynchronous)
         })
         .build()
