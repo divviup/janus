@@ -30,7 +30,7 @@ use janus_core::{initialize_rustls, time::Clock};
 use opentelemetry::metrics::Meter;
 use opentelemetry_sdk::metrics::MetricError;
 use rayon::{ThreadPoolBuildError, ThreadPoolBuilder};
-use rustls::RootCertStore;
+use rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs::default_provider};
 use rustls_pki_types::{CertificateDer, pem::PemObject};
 use tokio::runtime;
 use tokio_postgres::NoTls;
@@ -108,7 +108,9 @@ pub async fn database_pool(db_config: &DbConfig, db_password: Option<&str>) -> R
 
     let conn_mgr = if let Some(ref path) = db_config.tls_trust_store_path {
         let root_store = load_pem_trust_store(path).context("failed to load TLS trust store")?;
-        let rustls_config = rustls::ClientConfig::builder()
+        let rustls_config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+            .with_safe_default_protocol_versions()
+            .context("failed to configure TLS protocol versions")?
             .with_root_certificates(root_store)
             .with_no_client_auth();
         Manager::new(database_config, MakeRustlsConnect::new(rustls_config))
