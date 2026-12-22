@@ -17,7 +17,7 @@ use futures::{
 };
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header::CONTENT_TYPE};
 use janus_aggregator_core::{
-    datastore::{Datastore, Error as datastoreError},
+    datastore::Datastore,
     http_server::{ErrorCode as AxumErrorCode, HttpMetrics, http_metrics_middleware, trace_layer},
     taskprov::taskprov_task_id,
 };
@@ -177,16 +177,6 @@ impl Error {
                 .with_task_id(&inner.task_id)
                 .with_detail(&inner.to_string())
                 .into_response(),
-            Error::Datastore(error @ datastoreError::TimeUnaligned { task_id, .. }) => {
-                ProblemDocument::new(
-                    DapProblemType::InvalidMessage.type_uri(),
-                    "Time unaligned.",
-                    StatusCode::BAD_REQUEST,
-                )
-                .with_task_id(task_id)
-                .with_detail(&error.to_string())
-                .into_response()
-            }
             Error::Datastore(_)
             | Error::Hpke(_)
             | Error::Vdaf(_)

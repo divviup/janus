@@ -5277,13 +5277,6 @@ pub enum Error {
     /// An invalid parameter was provided.
     #[error("invalid parameter: {0}")]
     InvalidParameter(&'static str),
-    /// A time type (duration, interval, timestamp) was not aligned to the task precision.
-    #[error("time is unaligned (precision = {time_precision}, inner error = {inner_error})")]
-    TimeUnaligned {
-        task_id: TaskId,
-        time_precision: TimePrecision,
-        inner_error: janus_messages::Error,
-    },
     /// An error occurred while manipulating timestamps or durations.
     #[error("{0}")]
     TimeOverflow(&'static str),
