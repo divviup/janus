@@ -1432,9 +1432,9 @@ dependencies = [
 
 [[package]]
 name = "divviup-client"
-version = "0.5.14"
+version = "0.5.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "088b6ad4db0762ccc7fe25d57eaa773f769c5fc45516a7a2ad288f0b0b6a5b2a"
+checksum = "29acd07e0c5c7755e2f6c5aa64939008dd8b9fcee0a50d4f024fd757533dbff5"
 dependencies = [
  "base64 0.23.1",
  "email_address",
