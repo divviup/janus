@@ -19,7 +19,7 @@ jobs:
         with:
           toolchain: nightly
       - name: Install cargo-udeps
-        uses: taiki-e/install-action@v2.90.17
+        uses: taiki-e/install-action@v2.91.3
         with:
           tool: cargo-udeps
       - name: Run cargo-udeps, all features
