@@ -1490,9 +1490,9 @@ dependencies = [
 
 [[package]]
 name = "divviup-client"
-version = "0.5.14"
+version = "0.5.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "088b6ad4db0762ccc7fe25d57eaa773f769c5fc45516a7a2ad288f0b0b6a5b2a"
+checksum = "449aad6d62332f23ee45f80e00dcf44a7a8387dec1ac24e356c923003328debb"
 dependencies = [
  "base64 0.23.1",
  "email_address",
@@ -4810,7 +4810,7 @@ dependencies = [
  "quinn",
  "rustls",
  "rustls-pki-types",
- "rustls-platform-verifier 0.7.1",
+ "rustls-platform-verifier 0.6.2",
  "serde",
  "serde_json",
  "sync_wrapper",
