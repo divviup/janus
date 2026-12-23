@@ -2521,7 +2521,7 @@ dependencies = [
  "libc",
  "percent-encoding",
  "pin-project-lite",
- "socket2 0.5.10",
+ "socket2 0.6.4",
  "tokio",
  "tower-service",
  "tracing",
@@ -2778,6 +2778,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "itertools"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
+dependencies = [
+ "either",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2806,7 +2815,7 @@ dependencies = [
  "hpke-dispatch",
  "http",
  "http-api-problem",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "janus_aggregator",
  "janus_aggregator_api",
  "janus_aggregator_core",
@@ -2922,7 +2931,7 @@ dependencies = [
  "hex",
  "http",
  "http-api-problem",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "janus_aggregator_core",
  "janus_core",
  "janus_messages 0.7.152",
@@ -2965,7 +2974,7 @@ dependencies = [
  "educe 0.8.2",
  "hex-literal",
  "http",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "janus_core",
  "janus_messages 0.7.152",
  "mockito",
@@ -3072,7 +3081,7 @@ dependencies = [
  "futures",
  "hex",
  "http",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "janus_aggregator",
  "janus_aggregator_core",
  "janus_client",
@@ -3991,7 +4000,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.45.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4556,7 +4565,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash",
  "rustls",
- "socket2 0.5.10",
+ "socket2 0.6.4",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -4594,7 +4603,7 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.5.10",
+ "socket2 0.6.4",
  "tracing",
  "windows-sys 0.52.0",
 ]
@@ -5194,7 +5203,7 @@ checksum = "7bd22781911de0ca6debda95f073c8f18bec65d1a94f1fa9573f3102e514cea4"
 dependencies = [
  "ahash",
  "annotate-snippets",
- "base64 0.21.7",
+ "base64 0.22.1",
  "encoding_rs_io",
  "getrandom 0.3.4",
  "granit-parser",
