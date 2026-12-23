@@ -48,7 +48,7 @@ hex-literal = "1.1.0"
 hpke-dispatch = "0.10.0"
 http = "1.4"
 http-api-problem = "0.60.0"
-itertools = "0.15"
+itertools = "0.16"
 janus_aggregator = { version = "0.7.152", path = "aggregator" }
 janus_aggregator_api = { version = "0.7.152", path = "aggregator_api" }
 janus_aggregator_core = { version = "0.7.152", path = "aggregator_core" }
